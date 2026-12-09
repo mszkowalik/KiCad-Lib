@@ -58,6 +58,14 @@ const COUNT_KEY = "flasher.station-count.v1";
  *  only whether the agent is there, every ten seconds. */
 const MACHINE_POLL_MS = 2000;
 const AGENT_POLL_MS = 10_000;
+/** A batch the bench may run for: any batch except a `planned` one that has
+ *  made no device yet. A batch is started by setting its status (for example
+ *  "in production"); a planned batch that already has devices stays, because
+ *  older batches were left `planned` while they were programmed. */
+function benchBatch(r: RunInfo): boolean {
+  return (r.status || "").trim().toLowerCase() !== "planned" || (r.device_count ?? 0) > 0;
+}
+
 /** One identity each, because `runs` and `deployments` are deps further down. */
 const NO_RUNS: RunInfo[] = [];
 const NO_DEPLOYMENTS: DeploymentRow[] = [];
@@ -237,7 +245,9 @@ export default function Bench() {
     [validProject],
     { enabled: !!validProject, keep: true },
   );
-  const runs = picked?.runs ?? NO_RUNS;
+  /** Only started batches: a `planned` one with no device yet is not on the
+   *  floor, so it is neither offered nor defaulted to (user 2026-12-09). */
+  const runs = useMemo(() => (picked?.runs ?? NO_RUNS).filter(benchBatch), [picked]);
   /** Which project `runs` belongs to: an empty list cannot say whether it is
    *  "no batches" or "not loaded yet". */
   const runsFor = picked?.runsFor ?? null;

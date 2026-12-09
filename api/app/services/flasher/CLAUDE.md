@@ -298,7 +298,10 @@ Full design: `docs/flasher/design.md` (§15 = file sets, §14 = the bundle model
   decision — the batch half reverses 2026-09-16, which preselected none). The
   version defaults to the `kind: "flash"` deployment's current version — read
   from the kind, never from the name — and the batch to the newest `run_date`
-  (then id), status not consulted. Both are applied ONCE per project pick, so
+  (then id). A batch that is `planned` and has made no device is not offered
+  and not defaulted to (user 2026-12-09): the 2027 plan's batches carry later
+  run dates than the one on the floor, and the bench opened on them. A
+  planned batch WITH devices stays, for the reason given above. Both are applied ONCE per project pick, so
   an operator who clears the batch to "bench trial" stays there. The batch is
   still not remembered across sessions: it is re-derived, not restored. In
   batch mode with no batch picked the stations get no version at all, so a run
