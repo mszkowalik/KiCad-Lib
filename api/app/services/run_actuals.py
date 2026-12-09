@@ -2725,8 +2725,12 @@ def consume_from_bom(db: Session, run: M.ProductionRun, basis: str = "bom",
     from . import substitutions as _subs
 
     subs = _subs.by_designator(db, run)
+    # `exclude_from_bom` is a KiCad flag: a bought part behind it (a light
+    # pipe) is still drawn (`project_bom.kicad_only_bom_ids`).
+    from .project_bom import kicad_only_bom_ids
+    kicad_only = kicad_only_bom_ids(db, {li.component_id for li in bom if li.component_id})
     for li in bom:
-        if li.dnp or li.exclude_from_bom:
+        if li.dnp or (li.exclude_from_bom and li.component_id not in kicad_only):
             continue
         cid, lcsc, note_sub = li.component_id, li.lcsc or "", ""
         sub = next((subs[r] for r in _subs._refs(li.refs) if r in subs), None)

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-09 (exclude_from_bom is a KiCad flag)
+
+- **Mounting holes, bare test pads and light pipes are off the KiCad BOM.** The HTTP library and the mirror
+  symbols now state `exclude_from_bom` for parts with `comp_type` MOUNTING_HOLE, TESTPOINT or LIGHTPIPE that
+  have no `LCSC Part`. Their footprints already said so, and the schematic/PCB parity check reported every
+  instance. A test point that JLC assembles (RH-5015, C5199798) stays in. Before this, only the Simulation
+  category set the flag.
+- **The flag no longer takes a bought part out of the platform's material.** Project BOM cost, the stock
+  check, plan demand and run draws count a purchasable library part even when KiCad excludes it from the
+  BOM (a light pipe is still bought). DNP lines, non-purchasable parts, Simulation parts and lines with no
+  library part are still out. The JLC BOM/CPL paths keep honouring the flag.
+
 ## 2026-11-24 (sign in with the home LDAP account)
 
 - **A browser sign-in also takes the home directory password** (lldap, decision 0114). An admin links an

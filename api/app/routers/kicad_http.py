@@ -26,6 +26,7 @@ from ..services.generator import (
     base_hidden_maps,
     base_reference_prefixes,
     build_excluded,
+    kicad_bom_excluded,
     injected_props,
     off_board,
     schematic_field_visibility,
@@ -227,7 +228,11 @@ def part_payload(cv, sheets: list[M.Datasheet], visible: dict[str, bool], sim_li
         # Simulation-only parts, by the same must-be-stated argument: a harness
         # sheet lives in the same project as the board, so a stimulus part that
         # does not say it is off the BOM lands in the purchase order.
-        "exclude_from_bom": "true" if build_excluded(top_category) else "false",
+        # ...and the KiCad-only exclusion of mounting holes, bare test pads
+        # and light pipes (`kicad_bom_excluded`), which agrees with their
+        # footprints' `exclude_from_bom`. The platform still buys and counts
+        # them: see `project_bom.kicad_only_bom_ids`.
+        "exclude_from_bom": "true" if kicad_bom_excluded(top_category, props) else "false",
         # Off-board parts, by the same must-be-stated argument, and this is the
         # record that decides it: KiCad places from the HTTP part, so a cabled
         # antenna or an RF pigtail that does not say it is off the board is

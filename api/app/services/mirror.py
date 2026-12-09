@@ -190,7 +190,8 @@ def write_symbol_libs(db: Session, settings: Settings, only_tops: set[str] | Non
                 # bool, not None: this is the component library, so on_board is
                 # derived — an off-board part (no land pattern, base symbol says
                 # on_board no) must not be pushed onto the board.
-                set_build_exclusions(built, top_name, has_footprint=bool((fp_ref or "").strip()))
+                set_build_exclusions(built, top_name, has_footprint=bool((fp_ref or "").strip()),
+                                     props={p.key: p.value for p in cv.properties if not p.is_null})
                 syms.append(built)
                 component_count += 1
             except Exception as e:

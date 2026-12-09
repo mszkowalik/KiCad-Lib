@@ -412,6 +412,30 @@ def build_excluded(top_category: str) -> bool:
     return top_category == SIM_ONLY_CATEGORY
 
 
+# Parts that sit on the board but are not ASSEMBLED from the KiCad BOM: a
+# mounting hole, a bare test pad, a light pipe pressed in by hand. Their
+# footprints already say `exclude_from_pos_files exclude_from_bom`; the
+# symbol must agree, or KiCad's schematic/PCB parity check reports every
+# instance (owner decision 2026-12-09). A part of these types that JLC does
+# assemble — it has an `LCSC Part`, like the RH-5015 loop — stays IN.
+#
+# This flag is for KiCad ONLY. The platform still buys these parts and
+# counts them in costs, orders and stock: `project_bom.kicad_only_bom_ids`
+# makes the material counts ignore the flag for a purchasable library part.
+KICAD_BOM_OFF_TYPES = frozenset({"MOUNTING_HOLE", "TESTPOINT", "LIGHTPIPE"})
+
+
+def kicad_bom_excluded(top_category: str, props: dict) -> bool:
+    """True when KiCad must keep this part out of its BOM (and so out of the
+    JLC assembly BOM). `props` is the component's {key: value} map."""
+    if build_excluded(top_category):
+        return True
+    return (
+        (props.get("comp_type") or "").strip() in KICAD_BOM_OFF_TYPES
+        and not (props.get("LCSC Part") or "").strip()
+    )
+
+
 def off_board(base_declares_no: bool, has_footprint: bool) -> bool:
     """True for a component that belongs on a schematic but not on a board.
 
@@ -443,7 +467,8 @@ def off_board_part(symbol, has_footprint: bool) -> bool:
     return off_board(symbol.onBoard is False, has_footprint)
 
 
-def set_build_exclusions(symbol, top_category: str, has_footprint: bool | None = None) -> None:
+def set_build_exclusions(symbol, top_category: str, has_footprint: bool | None = None,
+                         props: dict | None = None) -> None:
     """Force `in_bom` and `on_board` from the top-level category.
 
     Forced in both directions, like `set_exclude_from_sim`: moving a part OUT
@@ -475,9 +500,13 @@ def set_build_exclusions(symbol, top_category: str, has_footprint: bool | None =
     Compute Module 5, a real purchased part, and honouring that token would
     drop the most expensive line on the board out of every BOM. Whether a part
     is bought is the component's `purchasable` flag, not a symbol attribute.
+
+    `props` (the component's {key: value} map, component library only) adds
+    the KiCad-only BOM exclusion of `kicad_bom_excluded`. It changes `in_bom`
+    and nothing else: such a part stays on the board.
     """
     excluded = build_excluded(top_category)
-    symbol.inBom = not excluded
+    symbol.inBom = not (excluded or (props is not None and kicad_bom_excluded(top_category, props)))
     if excluded:
         symbol.onBoard = False
     elif has_footprint is None:

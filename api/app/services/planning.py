@@ -378,7 +378,8 @@ def design_of(db: Session, pp: M.PlanProject) -> Design:
                  .filter_by(snapshot_id=snap.id, board=board, variant=pp.variant or "")
                  .order_by(M.SnapshotBomLine.position).all())
         virtual = project_bom.virtual_component_ids(db, {li.component_id for li in lines if li.component_id})
-        active = [li for li in lines if not (li.dnp or li.exclude_from_bom or li.component_id in virtual)]
+        kicad_only = project_bom.kicad_only_bom_ids(db, {li.component_id for li in lines if li.component_id})
+        active = [li for li in lines if not project_bom.bom_line_excluded(li, virtual, kicad_only)]
         owned = P.bom_lines_owned(graph, active)["by_line"] if v else {}
         for li in active:
             if li.id in owned or li.exclude_from_board:

@@ -114,6 +114,40 @@ def virtual_component_ids(db: Session, component_ids: set[int]) -> set[int]:
     }
 
 
+def kicad_only_bom_ids(db: Session, component_ids: set[int]) -> set[int]:
+    """Of `component_ids`, the ones whose KiCad `exclude_from_bom` does NOT
+    take them out of the platform's material counts: purchasable library
+    parts outside the Simulation category.
+
+    `exclude_from_bom` is a KiCad flag (owner decision 2026-12-09). It keeps a
+    light pipe or a hand-fitted part out of the KiCad and JLC assembly BOM,
+    but the company still buys it, so costs, orders, demand and stock draws
+    must count it. A Simulation part and a line with no library part keep
+    the old meaning: the flag takes them out. JLC paths (`jlc_placement`,
+    `jlc_import`, `substitutions`) keep honouring the flag as it is."""
+    if not component_ids:
+        return set()
+    from .generator import build_excluded
+    from .mirror import top_level_of
+    out = set()
+    for comp in (db.query(M.Component)
+                 .filter(M.Component.id.in_(component_ids), M.Component.purchasable.is_(True))
+                 .all()):
+        cv = next((v for v in comp.versions if v.id == comp.current_version_id), None)
+        top = top_level_of(cv.category).name if cv is not None and cv.category else ""
+        if not build_excluded(top):
+            out.add(comp.id)
+    return out
+
+
+def bom_line_excluded(li, virtual: set[int], kicad_only: set[int]) -> bool:
+    """True when a BOM line is not material: DNP, a non-purchasable part, or
+    `exclude_from_bom` on a part the flag still applies to (see
+    `kicad_only_bom_ids`)."""
+    return bool(li.dnp or li.component_id in virtual
+                or (li.exclude_from_bom and li.component_id not in kicad_only))
+
+
 def _component_data(db: Session, component_ids: set[int], at: datetime | None = None,
                     project_id: int | None = None, run: M.ProductionRun | None = None):
     """Points / supply / names / non-purchasable ids per component. With `at`
@@ -224,13 +258,14 @@ def priced_bom(
         extras = proc
     comp_ids |= {x.component_id for x in extras if x.component_id}
     points, supply, names, virtual = _component_data(db, comp_ids, at=at, project_id=project.id, run=run)
+    kicad_only = kicad_only_bom_ids(db, {li.component_id for li in lines if li.component_id})
     # Decision 0090: a line whose part a step draws, or that is off the board,
     # is counted once — as the step's material — and never as a BOM line too.
     owned = {"by_line": {}, "warnings": []}
     if proc is not None:
         owned = _process.bom_lines_owned(_process._graph(pv), [
             li for li in lines
-            if not (li.dnp or li.exclude_from_bom or li.component_id in virtual)])
+            if not bom_line_excluded(li, virtual, kicad_only)])
 
     out_lines = []
     bom_per_device = 0.0
@@ -243,7 +278,7 @@ def priced_bom(
         # board but never bought — same treatment as DNP / no-BOM lines.
         not_purchasable = li.component_id in virtual
         process_steps = owned["by_line"].get(li.id)
-        excluded = li.dnp or li.exclude_from_bom or not_purchasable or process_steps is not None
+        excluded = bom_line_excluded(li, virtual, kicad_only) or process_steps is not None
         qty_total = li.qty * volume
         row = {
             "key": f"b{li.id}",
@@ -474,10 +509,8 @@ def stock_check(db: Session, snapshot: M.ProjectSnapshot, board: str, variant: s
     )
     private = jlc.private_stock_map(db)
     virtual = virtual_component_ids(db, {li.component_id for li in lines if li.component_id})
-    active = [
-        li for li in lines
-        if not (li.dnp or li.exclude_from_bom or li.component_id in virtual)
-    ]
+    kicad_only = kicad_only_bom_ids(db, {li.component_id for li in lines if li.component_id})
+    active = [li for li in lines if not bom_line_excluded(li, virtual, kicad_only)]
     jlc_rows = ladder._jlc_rows(sorted({li.lcsc for li in active if li.lcsc})) if refresh else {}
     live: dict[str, dict | None] = {}
     results = []
