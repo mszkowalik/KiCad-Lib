@@ -1561,6 +1561,11 @@ class ComponentAlternate(Base):
     component_id: Mapped[int] = mapped_column(ForeignKey("components.id"), index=True)
     alternate_id: Mapped[int] = mapped_column(ForeignKey("components.id"), index=True)
     buy: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    #: `drop_in`: fits 1:1, so a production step may draw it on its own when
+    #: the part runs short. `manual`: needs a change by hand (another hole, a
+    #: rework), so a step draws it only when a person chooses it in the click,
+    #: and the `note` says what to change. Feedback #2, 2026-12-09.
+    kind: Mapped[str] = mapped_column(String(10), default="drop_in", server_default="drop_in")
     note: Mapped[str] = mapped_column(String(500), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     created_by: Mapped[str] = mapped_column(String(100), default="user")

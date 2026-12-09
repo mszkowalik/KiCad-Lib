@@ -1212,7 +1212,7 @@ class _Build:
             ref = {"component_id": cid} if cid else {"mpn": mpn or str(pk[1])}
             inputs.append({**ref, "qty": qty})
         pseudo = {"key": s["key"], "label": label, "kind": s.get("kind") or "step", "inputs": inputs}
-        planned, problems, _tok = T._plan_draws(db, run, pseudo, 1, sr.at, None)
+        planned, problems, _tok = T._plan_draws(db, run, pseudo, 1, sr.at, None, auto_alternates=False)
         short = run_actuals.check_shortages(db, [
             {"component_id": d["component_id"], "mpn": d.get("mpn", ""), "lcsc": "", "qty": d["qty"],
              "date": sr.at, "label": d["name"]} for d in planned if not d["internal"]],

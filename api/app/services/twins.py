@@ -390,11 +390,67 @@ def receive(db: Session, run: M.ProductionRun, *, qty: int, made_at: str = "", n
     return plan
 
 
+def _substitute_wanted(substitutes: dict | None, cid: int | None):
+    """The alternate a click names for input `cid`: keyed by the input's
+    component id, as `lots` is, or as `c<id>`."""
+    if not cid or not substitutes:
+        return None
+    for key in (str(cid), cid, f"c{cid}"):
+        if key in substitutes:
+            return substitutes[key]
+    return None
+
+
+def _split_with_alternate(db: Session, run: M.ProductionRun, step: dict, cid: int, need: float,
+                          made_at: str, scope, wanted) -> tuple[list[tuple[int, float, M.ComponentAlternate | None]],
+                                                                dict | None]:
+    """How input `cid` is drawn when an alternate may stand in (feedback #2).
+
+    The part itself first, as much as its stock holds on the click's date; the
+    rest from ONE approved alternate. A `drop_in` alternate fills a shortfall
+    on its own; a `manual` one only when the click names it (`wanted`). An
+    alternate the project refuses is not approved (decision 0108 item 4).
+    Returns [(component id, qty, approval row or None)] and a problem, if any."""
+    from . import alternates as _alt
+
+    rows = _alt.approved_rows(db, cid, run.project_id)
+    if wanted is not None:
+        try:
+            want_id = int(wanted)
+        except (TypeError, ValueError):
+            return [(cid, need, None)], {"component_id": cid, "problem": f"substitute {wanted!r} is not a component id"}
+        row = next((r for r in rows if r.alternate_id == want_id), None)
+        if row is None:
+            return [(cid, need, None)], {"component_id": cid, "problem":
+                                         f"component {want_id} is not an approved alternate of this part "
+                                         "in this project"}
+    else:
+        row = next((r for r in rows if r.kind == "drop_in"), None)
+        if row is None:
+            return [(cid, need, None)], None
+    short = run_actuals.check_shortages(db, [{"component_id": cid, "mpn": "", "lcsc": "", "qty": need,
+                                              "date": made_at, "label": ""}], company_id=scope)
+    missing = float(short[0]["short"]) if short else 0.0
+    if missing <= EPS:
+        return [(cid, need, None)], None
+    own = max(need - missing, 0.0)
+    out = [(cid, own, None)] if own > EPS else []
+    return out + [(row.alternate_id, need - own, row)], None
+
+
 def _plan_draws(db: Session, run: M.ProductionRun, step: dict, n: int, made_at: str,
-                lots: dict | None) -> tuple[list[dict], list[dict], list[str]]:
+                lots: dict | None, substitutes: dict | None = None,
+                auto_alternates: bool = True) -> tuple[list[dict], list[dict], list[str]]:
     """The draws one click makes: N x each input. A prepared part takes ONE lot,
     so the twins that get it stay one physical pile (0059 §2). Everything comes
-    from the batch company's stock (decision 0064)."""
+    from the batch company's stock (decision 0064).
+
+    A bought input with an approved alternate may be drawn partly or wholly
+    as that alternate (`_split_with_alternate`, feedback #2): the draw then
+    names the part that was really fitted, and says which input it stood in
+    for. `substitutes` maps an input's component id to the alternate a person
+    chose. `auto_alternates` False keeps a drop-in alternate out unless named
+    (a rebuild of old batches must not change what they drew)."""
     scope = run_actuals.run_scope(db, run)
     pool = run_actuals.pool_state(db, run.project_id, as_of=made_at, company_id=scope)
     names = P._part_names(db, {c for c, _m in map(P.input_ref, step.get("inputs") or []) if c})
@@ -431,22 +487,40 @@ def _plan_draws(db: Session, run: M.ProductionRun, step: dict, n: int, made_at: 
                           "lot_adjustment_id": lot["adjustment_id"], "internal": True})
             tokens.append(f"A{lot['adjustment_id']}")
         else:
-            # The draw lands on the pool entry its purchases sit under, found by
-            # identity OVERLAP as `check_shortages` finds it: a part named by MPN
-            # whose purchases now carry a component id would otherwise be priced
-            # at zero under a new key (`run_actuals.resolve_pool_identity`).
-            hit = run_actuals.resolve_pool_identity(db, cid, "" if cid else mpn, "", as_of=made_at,
-                                                    company_id=scope)
-            if hit is not None:
-                cid = hit.get("component_id") or cid
-                mpn = "" if cid else (hit.get("mpn") or mpn)
-                avg = hit.get("avg_usd") or 0.0
-            else:
-                probe = type("P", (), {"component_id": cid, "mpn": "" if cid else mpn, "lcsc": ""})()
-                avg = pool.get(run_actuals._key(probe), {}).get("avg_usd", 0.0) or 0.0
-            draws.append({"component_id": cid, "mpn": "" if cid else mpn, "name": name, "qty": need,
-                          "unit_cost_usd": round(avg, 8), "value_usd": round(need * avg, 4),
-                          "lot_adjustment_id": None, "internal": False})
+            wanted = _substitute_wanted(substitutes, cid)
+            parts, problem = ((([(cid, need, None)], None))
+                              if not cid or need <= 0 or (wanted is None and not auto_alternates) else
+                              _split_with_alternate(db, run, step, cid, need, made_at, scope, wanted))
+            if problem:
+                problems.append({**problem, "name": name})
+                continue
+            alt_names = P._part_names(db, {p for p, _q, r in parts if r is not None})
+            for pcid, q, row in parts:
+                # The draw lands on the pool entry its purchases sit under, found by
+                # identity OVERLAP as `check_shortages` finds it: a part named by MPN
+                # whose purchases now carry a component id would otherwise be priced
+                # at zero under a new key (`run_actuals.resolve_pool_identity`).
+                pmpn = mpn if pcid == cid else ""
+                hit = run_actuals.resolve_pool_identity(db, pcid, "" if pcid else pmpn, "", as_of=made_at,
+                                                        company_id=scope)
+                if hit is not None:
+                    pcid = hit.get("component_id") or pcid
+                    pmpn = "" if pcid else (hit.get("mpn") or pmpn)
+                    avg = hit.get("avg_usd") or 0.0
+                else:
+                    probe = type("P", (), {"component_id": pcid, "mpn": "" if pcid else pmpn, "lcsc": ""})()
+                    avg = pool.get(run_actuals._key(probe), {}).get("avg_usd", 0.0) or 0.0
+                d = {"component_id": pcid, "mpn": "" if pcid else pmpn, "name": name, "qty": round(q, 6),
+                     "unit_cost_usd": round(avg, 8), "value_usd": round(q * avg, 4),
+                     "lot_adjustment_id": None, "internal": False}
+                if row is not None:
+                    alt_label = (alt_names.get(row.alternate_id) or {}).get("name") or f"component {row.alternate_id}"
+                    d.update({"name": f"{alt_label} (in place of {name})", "alternate_of": cid,
+                              "alternate_kind": row.kind, "alternate_note": row.note,
+                              "chosen": wanted is not None,
+                              "draw_note": f"{alt_label} in place of {name}"
+                                           + (f" ({row.kind}: {row.note})" if row.note else f" ({row.kind})")})
+                draws.append(d)
     return draws, problems, tokens
 
 
@@ -459,8 +533,10 @@ def write_draws(db: Session, run: M.ProductionRun, sr: M.Click, draws: list[dict
     from .material_ledger import core as _ledger
 
     for d in draws:
+        # An alternate drawn in place of the input says so on its own row.
+        dnote = f"{note} — {d['draw_note']}"[:500] if d.get("draw_note") else note
         c = _ledger.draw(db, event=sr, component_id=d["component_id"], mpn=d.get("mpn", ""), taken=d["qty"],
-                         unit_cost_usd=d["unit_cost_usd"], basis=BASIS_STEP, at=sr.at, run_id=run.id, note=note)
+                         unit_cost_usd=d["unit_cost_usd"], basis=BASIS_STEP, at=sr.at, run_id=run.id, note=dnote)
         if d.get("lot_adjustment_id"):
             _ledger.bind(db, c, qty=d["qty"], unit_cost_usd=d["unit_cost_usd"], lot_id=d["lot_adjustment_id"],
                          source="manual", note=f"step click #{sr.id}")
@@ -490,7 +566,7 @@ def apply_step(db: Session, run: M.ProductionRun, *, step_key: str, stack: str =
                qty: int = 0, device_ids: list[int] | None = None, codes: list[str] | None = None,
                chosen: str = "", made_at: str = "", lots: dict | None = None, note: str = "",
                actor: str = "", dry_run: bool = True, stated: str = "",
-               skip_refused: bool = False) -> dict:
+               skip_refused: bool = False, substitutes: dict | None = None) -> dict:
     """Run one step on N units: from a stack (unnamed) or on devices (named).
 
     Dry run by default: the plan says which units qualify, every draw with its
@@ -555,7 +631,7 @@ def apply_step(db: Session, run: M.ProductionRun, *, step_key: str, stack: str =
             else:
                 twins.append(tw)
     n = len(twins)
-    draws, problems, tokens = _plan_draws(db, run, step, n, made_at, lots)
+    draws, problems, tokens = _plan_draws(db, run, step, n, made_at, lots, substitutes)
     shortages = run_actuals.check_shortages(db, [
         {"component_id": d["component_id"], "mpn": d.get("mpn", ""), "lcsc": "", "qty": d["qty"],
          "date": made_at, "label": d["name"]} for d in draws if not d["internal"]],
@@ -567,6 +643,12 @@ def apply_step(db: Session, run: M.ProductionRun, *, step_key: str, stack: str =
         "draws": draws, "value_usd": round(sum(d["value_usd"] for d in draws), 4),
         "per_unit_usd": round(sum(d["value_usd"] for d in draws) / n, 6) if n else 0.0,
         "shortages": shortages, "problems": problems,
+        # What stands in for an input, and what a manual alternate needs done
+        # by hand: the operator reads this before the click (feedback #2).
+        "alternates": [{"input_component_id": d["alternate_of"], "component_id": d["component_id"],
+                        "name": d["name"], "qty": d["qty"], "kind": d["alternate_kind"],
+                        "note": d["alternate_note"], "chosen": d["chosen"]}
+                       for d in draws if d.get("alternate_of")],
     }
     if dry_run:
         return plan
@@ -629,7 +711,8 @@ def _finish_part(db: Session, run: M.ProductionRun, graph: dict, step: dict, dev
 
 def apply_steps(db: Session, run: M.ProductionRun, *, step_keys: list[str], device_ids: list[int] | None = None,
                 codes: list[str] | None = None, chosen: str = "", made_at: str = "", lots: dict | None = None,
-                note: str = "", actor: str = "", dry_run: bool = True, stated: str = "") -> dict:
+                note: str = "", actor: str = "", dry_run: bool = True, stated: str = "",
+                substitutes: dict | None = None) -> dict:
     """One or more steps on one group of named devices, in route order (decision
     0103): the scan group's "Run". Each step is judged on each device as
     `apply_step` does with `skip_refused`, and writes its own click.
@@ -660,6 +743,7 @@ def apply_steps(db: Session, run: M.ProductionRun, *, step_keys: list[str], devi
                 continue
             try:
                 plan = apply_step(db, run, step_key=key, device_ids=ids, chosen=chosen, made_at=made_at, lots=lots,
+                                  substitutes=substitutes,
                                   note=note, actor=actor, dry_run=False, skip_refused=True,
                                   stated=stated if kind in STATABLE_KINDS else "")
             except HTTPException as e:

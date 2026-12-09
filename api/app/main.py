@@ -916,6 +916,10 @@ _PHASE1_DDL = (
      "ALTER TABLE component_suppliers ADD COLUMN IF NOT EXISTS lead_as_of varchar(10) NOT NULL DEFAULT ''"),
     ("component_suppliers.at_once_days",
      "ALTER TABLE component_suppliers ADD COLUMN IF NOT EXISTS at_once_days integer"),
+    # Feedback #2: an alternate a step may draw on its own (drop_in) or only
+    # when a person chooses it (manual).
+    ("component_alternates.kind",
+     "ALTER TABLE component_alternates ADD COLUMN IF NOT EXISTS kind varchar(10) NOT NULL DEFAULT 'drop_in'"),
 )
 
 # name -> "ok" | "failed: ..."; served by GET /api/health/schema.

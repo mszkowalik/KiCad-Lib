@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-09 (an alternate in a production step)
+
+- **A production step may draw an approved alternate of its input** (feedback #2). The input's own
+  stock goes first and the alternate covers the rest. An alternate now has a kind: `drop_in` (fits 1:1,
+  drawn on its own when the input runs short) or `manual` (needs a change by hand, drawn only when the
+  click names it in `substitutes`, with its note shown in the plan). Existing approvals are `drop_in`.
+  The draw records the part that was fitted and the input it replaced. `batch_step` takes
+  `substitutes="534:622"`. No new process version is needed.
+- **A step's stock check counts an undated stock adjustment.** It sorted such an adjustment after every
+  draw, so a correction that `get_stock` showed was invisible to a step (12 instead of 324 pieces of
+  1293.0050). An undated adjustment now counts from the start.
+
 ## 2026-12-09 (exclude_from_bom is a KiCad flag)
 
 - **Mounting holes, bare test pads and light pipes are off the KiCad BOM.** The HTTP library and the mirror

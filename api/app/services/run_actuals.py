@@ -1206,7 +1206,11 @@ def check_shortages(db: Session, candidates: list[dict],
             if not (keys & want):
                 continue
             q = row.qty or 0.0   # signed: a purchase adds, a draw takes, an adjustment either
-            entries.append((((date_iso or "9999"), kind), q, False))
+            # An undated adjustment counts from the start, as the stock view
+            # counts it. Sorted to "9999" it came AFTER every candidate, so a
+            # correction the stock already showed was invisible to a step
+            # (feedback #2: the step saw 12, `get_stock` showed 324).
+            entries.append((((date_iso or ("0000" if kind == "adj" else "9999")), kind), q, False))
         for pw, pd, pq, pc in accepted:
             if pw & want and pc == ccid:
                 entries.append((((pd or "9999"), "use"), -pq, False))

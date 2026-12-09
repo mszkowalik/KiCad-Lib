@@ -3134,7 +3134,7 @@ def get_batch(run_id: int, devices: str = "", limit: int = 100) -> str:
 @beta_tool
 def batch_step(run_id: int, step_key: str, stack: str = "", qty: int = 0, devices: str = "",
                made_at: str = "", note: str = "", stated: str = "", skip_refused: bool = False,
-               dry_run: bool = True) -> str:
+               substitutes: str = "", dry_run: bool = True) -> str:
     """Record one process step (for example "antenna", "enclosure", "carton",
     "leaflet") on units of a batch, drawing the step's parts from stock — the
     batch screen's "Run a step…". Before programming, units are taken as N from
@@ -3158,15 +3158,27 @@ def batch_step(run_id: int, step_key: str, stack: str = "", qty: int = 0, device
         note: Why, in a sentence, for the click's note.
         stated: Only for a test, laser mark or label step no bench recorded: why the person states it.
         skip_refused: With devices: record the step on the units that can take it and skip the refused ones.
+        substitutes: Approved alternates to draw for an input, as "534:622" pairs (input component id :
+            alternate component id), separated by commas. The input's own stock is drawn first and the
+            alternate covers the rest. A drop-in alternate is drawn without this when the input runs short;
+            a manual one (it needs a change by hand, see its note) only when named here. The plan's
+            `alternates` lists what stands in.
         dry_run: true (default) returns the plan and writes nothing.
     """
     from ..routers import process as proc
 
     if (err := _gate_run(run_id)) is not None:
         return err
+    subs = {}
+    for pair in (substitutes or "").replace(";", ",").split(","):
+        if pair.strip():
+            left, sep, right = pair.partition(":")
+            if not sep or not left.strip().lstrip("c").isdigit() or not right.strip().isdigit():
+                return json.dumps({"error": f"substitutes: {pair.strip()!r} is not \"input:alternate\""})
+            subs[left.strip().lstrip("c")] = int(right)
     body = proc.StepIn(step_key=step_key, stack=stack, qty=qty, codes=_codes(devices) or None,
                        chosen="" if stack else "list", made_at=made_at, note=note, stated=stated,
-                       skip_refused=skip_refused, dry_run=dry_run)
+                       skip_refused=skip_refused, substitutes=subs or None, dry_run=dry_run)
     return _route(proc.craft_step, run_id, body)
 
 

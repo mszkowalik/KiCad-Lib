@@ -12,7 +12,10 @@ What an approval changes, and what it does not:
 * a plan counts an approved alternate's stock and open purchases as the part
   — `planning._parts`;
 * a purchase proposal names the alternate flagged `buy`;
-* a batch draw still takes the part that was fitted (0038 item 8).
+* a batch draw still takes the part that was fitted (0038 item 8). A production
+  step may draw an approved alternate in place of its input: a `drop_in` one
+  on its own when the input runs short, a `manual` one only when the click
+  names it (`step_draws`, feedback #2).
 
 Unversioned, like a supplier link (0055): approving costs no verification.
 Deleting the row is the undo; the audit row keeps who did what.
@@ -24,6 +27,9 @@ from collections import defaultdict
 from sqlalchemy.orm import Session
 
 from .. import models as M
+
+
+KINDS = ("drop_in", "manual")
 
 
 class AlternateError(ValueError):
@@ -101,15 +107,22 @@ def _component(db: Session, cid: int | None, what: str) -> M.Component:
     return c
 
 
+def check_kind(kind: str) -> str:
+    if kind not in KINDS:
+        raise AlternateError(f"kind must be one of {list(KINDS)}")
+    return kind
+
+
 def add(db: Session, component_id: int, alternate_id: int, *, buy: bool = False, note: str = "",
-        actor: str = "user") -> M.ComponentAlternate:
+        actor: str = "user", kind: str = "drop_in") -> M.ComponentAlternate:
+    check_kind(kind)
     _component(db, component_id, "part")
     _component(db, alternate_id, "alternate")
     if component_id == alternate_id:
         raise AlternateError("a part is not an alternate of itself")
     if db.query(M.ComponentAlternate.id).filter_by(component_id=component_id, alternate_id=alternate_id).first():
         raise AlternateError("that alternate is already approved for this part", 409)
-    row = M.ComponentAlternate(component_id=component_id, alternate_id=alternate_id, buy=False,
+    row = M.ComponentAlternate(component_id=component_id, alternate_id=alternate_id, buy=False, kind=kind,
                                note=(note or "")[:500], created_by=(actor or "user")[:100])
     db.add(row)
     db.flush()
@@ -147,6 +160,17 @@ def add_block(db: Session, project_id: int, component_id: int, alternate_id: int
     return row
 
 
+def approved_rows(db: Session, component_id: int, project_id: int | None) -> list[M.ComponentAlternate]:
+    """The approval rows of a part, less any its project refuses, oldest first."""
+    ok = approved_ids(db, component_id, project_id)
+    if not ok:
+        return []
+    return (db.query(M.ComponentAlternate)
+            .filter(M.ComponentAlternate.component_id == component_id,
+                    M.ComponentAlternate.alternate_id.in_(ok))
+            .order_by(M.ComponentAlternate.id).all())
+
+
 def _names(db: Session, ids: set[int]) -> dict[int, str]:
     if not ids:
         return {}
@@ -171,7 +195,7 @@ def for_component(db: Session, component_id: int) -> dict:
     def row(r: M.ComponentAlternate) -> dict:
         return {"id": r.id, "component_id": r.component_id, "component_name": names.get(r.component_id, ""),
                 "alternate_id": r.alternate_id, "alternate_name": names.get(r.alternate_id, ""),
-                "buy": r.buy, "note": r.note, "created_by": r.created_by,
+                "buy": r.buy, "kind": r.kind, "note": r.note, "created_by": r.created_by,
                 "created_at": r.created_at.isoformat() if r.created_at else ""}
 
     return {

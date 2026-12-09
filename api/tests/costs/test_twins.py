@@ -2674,3 +2674,86 @@ def test_the_batches_list_carries_a_board_for_a_batch_in_work(db, world):
     # `board` is the PCB's name, and a finished batch draws no board.
     assert isinstance(rows[world["b1"].id]["board"], str)
     assert "process_board" not in rows[world["b2"].id]
+
+
+# ------------------------------------------- alternates in a step (feedback #2)
+
+def _short_stickers(db, world, left=5):
+    """Leave `left` of the 100 stickers, and an alternate sticker with 50 in stock."""
+    from app.services import alternates as A
+
+    sticker = world["sticker"]
+    core.adjustment(db, component_id=sticker.id, qty=-(100 - left), unit_cost_usd=None, at="2026-01-20",
+                    reason="attrition", project_id=world["project"].id, note="test")
+    alt = _part(db, "test-twin-sticker-alt")
+    doc = M.RunCostDocument(project_id=world["project"].id, doc_type="invoice", supplier="TESTCO",
+                            doc_number="T-0002", doc_date="2026-01-02", currency="USD", total_amount=15.0)
+    db.add(doc)
+    db.flush()
+    db.add(M.RunCostLine(document_id=doc.id, plan_key="parts:pool", component_id=alt.id,
+                         mpn="", lcsc="", qty=50, unit_price=0.3, position=0))
+    db.flush()
+    return sticker, alt, A
+
+
+def _enclosed(db, world, n=10):
+    stack = _received(db, world)
+    T.apply_step(db, world["b1"], step_key="enclose", stack=stack, qty=n, made_at="2026-02-02", dry_run=False)
+    return _stack(db, world, world["b1"], {"assembly", "receive", "enclose"})
+
+
+def test_a_manual_alternate_is_drawn_only_when_the_click_names_it(db, world):
+    sticker, alt, A = _short_stickers(db, world)
+    A.add(db, sticker.id, alt.id, kind="manual", note="bigger, trim by hand")
+    stack = _enclosed(db, world)
+    plan = T.apply_step(db, world["b1"], step_key="sticker", stack=stack, qty=10, made_at="2026-02-03")
+    assert plan["shortages"] and not plan["alternates"]
+    plan = T.apply_step(db, world["b1"], step_key="sticker", stack=stack, qty=10, made_at="2026-02-03",
+                        substitutes={f"c{sticker.id}": alt.id}, dry_run=False)
+    assert not plan["shortages"]
+    assert [a["qty"] for a in plan["alternates"]] == [5]
+    assert plan["alternates"][0]["kind"] == "manual" and plan["alternates"][0]["note"] == "bigger, trim by hand"
+    draws = {d.component_id: d for d in db.query(M.Draw).filter_by(event_id=plan["step_run_id"])}
+    assert draws[sticker.id].taken == 5 and draws[alt.id].taken == 5
+    assert "in place of" in draws[alt.id].note
+    assert plan["value_usd"] == pytest.approx(5 * 0.2 + 5 * 0.3)
+
+
+def test_a_drop_in_alternate_covers_a_shortfall_on_its_own(db, world):
+    sticker, alt, A = _short_stickers(db, world)
+    A.add(db, sticker.id, alt.id)
+    stack = _enclosed(db, world)
+    plan = T.apply_step(db, world["b1"], step_key="sticker", stack=stack, qty=10, made_at="2026-02-03")
+    assert not plan["shortages"]
+    assert [(a["component_id"], a["qty"], a["chosen"]) for a in plan["alternates"]] == [(alt.id, 5, False)]
+
+
+def test_a_drop_in_alternate_waits_while_the_part_itself_is_in_stock(db, world):
+    sticker, alt, A = _short_stickers(db, world, left=50)
+    A.add(db, sticker.id, alt.id)
+    stack = _enclosed(db, world)
+    plan = T.apply_step(db, world["b1"], step_key="sticker", stack=stack, qty=10, made_at="2026-02-03")
+    assert not plan["alternates"] and [d["component_id"] for d in plan["draws"]] == [sticker.id]
+
+
+def test_a_substitute_that_is_not_approved_or_is_refused_is_a_problem(db, world):
+    sticker, alt, A = _short_stickers(db, world)
+    stack = _enclosed(db, world)
+    plan = T.apply_step(db, world["b1"], step_key="sticker", stack=stack, qty=10, made_at="2026-02-03",
+                        substitutes={str(sticker.id): alt.id})
+    assert plan["problems"] and "not an approved alternate" in plan["problems"][0]["problem"]
+    A.add(db, sticker.id, alt.id)
+    A.add_block(db, world["project"].id, sticker.id, alt.id)
+    plan = T.apply_step(db, world["b1"], step_key="sticker", stack=stack, qty=10, made_at="2026-02-03")
+    assert plan["shortages"] and not plan["alternates"]
+
+
+def test_an_undated_adjustment_counts_for_a_step_as_the_stock_view_counts_it(db, world):
+    sticker = world["sticker"]
+    core.adjustment(db, component_id=sticker.id, qty=-95, unit_cost_usd=None, at="2026-01-20",
+                    reason="attrition", project_id=world["project"].id)
+    cand = [{"component_id": sticker.id, "mpn": "", "lcsc": "", "qty": 10, "date": "2026-02-03", "label": "s"}]
+    assert ra.check_shortages(db, cand)
+    core.adjustment(db, component_id=sticker.id, qty=5, unit_cost_usd=0.2, at="",
+                    reason="found", project_id=world["project"].id)
+    assert not ra.check_shortages(db, cand)

@@ -104,6 +104,18 @@ serials (0059, Consequences).
   device a batch already produced (rebuild that batch instead), and unnamed
   units while their origin batch holds unnamed units of its own: those are
   its spares or its received boards.
+- **An approved alternate may stand in for a bought input** (feedback #2,
+  `twins._split_with_alternate`). The input's own stock is drawn first, on the
+  click's date; ONE approved alternate covers the rest. An alternate of kind
+  `drop_in` (fits 1:1) does this on its own when the input runs short. One of
+  kind `manual` (a change by hand: another hole, a rework) is drawn only when
+  the click names it in `substitutes` (`{"534": 622}`), and the plan's
+  `alternates` shows its note to the operator. A project block (decision 0108
+  item 4) makes the alternate unavailable there. The draw names the part
+  that was really fitted, as 0038 item 8 asks, and its note says which input
+  it stood in for. A rebuild never picks an alternate on its own
+  (`auto_alternates=False`), so it cannot change what an old batch drew. No
+  new process version and no extra step is needed for an alternate.
 - **Every step draw goes through `twins.write_draws`**, which binds a
   prepared part to its lot. A bought part is drawn on the pool entry its
   purchases sit under (`run_actuals.resolve_pool_identity`), as the shortage

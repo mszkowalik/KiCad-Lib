@@ -415,6 +415,10 @@ class StepIn(Selection):
     made_at: str = ""
     #: prepared part component id (as a string) -> the lot (adjustment id) it takes
     lots: dict[str, int] | None = None
+    #: input component id (as a string) -> an approved alternate to draw for
+    #: what the input's own stock cannot cover (feedback #2). A drop-in
+    #: alternate is drawn without this; a manual one only when named here.
+    substitutes: dict[str, int] | None = None
     note: str = Field(default="", max_length=500)
     #: why a person states a test, mark or label step no bench run recorded
     #: (decision 0074); empty for an ordinary batch step
@@ -432,7 +436,8 @@ def craft_step(run_id: int, body: StepIn, db: Session = Depends(get_db)):
     return _click(db, r, body.dry_run, "craft.step", lambda: twins_svc.apply_step(
         db, r, step_key=body.step_key, stack=body.stack, qty=body.qty, device_ids=body.device_ids,
         codes=body.codes, chosen=body.chosen, made_at=body.made_at, lots=body.lots, note=body.note,
-        actor=acting_name(), dry_run=body.dry_run, stated=body.stated, skip_refused=body.skip_refused),
+        actor=acting_name(), dry_run=body.dry_run, stated=body.stated, skip_refused=body.skip_refused,
+        substitutes=body.substitutes),
         lambda res: {"step": body.step_key, "units": res["units"], "chosen": res["chosen"],
                      "value_usd": res["value_usd"], "step_run_id": res.get("step_run_id"),
                      "stated": body.stated, "skipped": res["refused"]})
@@ -443,6 +448,10 @@ class StepsIn(Selection):
     step_keys: list[str]
     made_at: str = ""
     lots: dict[str, int] | None = None
+    #: input component id (as a string) -> an approved alternate to draw for
+    #: what the input's own stock cannot cover (feedback #2). A drop-in
+    #: alternate is drawn without this; a manual one only when named here.
+    substitutes: dict[str, int] | None = None
     note: str = Field(default="", max_length=500)
     stated: str = Field(default="", max_length=300)
     dry_run: bool = True
@@ -456,7 +465,7 @@ def craft_steps(run_id: int, body: StepsIn, db: Session = Depends(get_db)):
     return _click(db, r, body.dry_run, "craft.steps", lambda: twins_svc.apply_steps(
         db, r, step_keys=body.step_keys, device_ids=body.device_ids, codes=body.codes, chosen=body.chosen,
         made_at=body.made_at, lots=body.lots, note=body.note, actor=acting_name(), dry_run=body.dry_run,
-        stated=body.stated),
+        stated=body.stated, substitutes=body.substitutes),
         lambda res: {"steps": [{"step": p["step"], "units": p["units"]} for p in res["steps"]],
                      "chosen": res["chosen"], "selected": res["selected"]})
 
