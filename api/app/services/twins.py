@@ -438,6 +438,19 @@ def _split_with_alternate(db: Session, run: M.ProductionRun, step: dict, cid: in
     return out + [(row.alternate_id, need - own, row)], None
 
 
+def _input_alternates(db: Session, run: M.ProductionRun, graph: dict) -> dict[str, list[dict]]:
+    """`{input component id: [approved, unrefused alternates]}` for the bought
+    inputs of the batch's steps, each `{component_id, name, kind, note}`."""
+    from . import alternates as _alt
+
+    ids = {c for s in graph.get("steps") or [] for c, _m in map(P.input_ref, s.get("inputs") or []) if c}
+    rows = {cid: _alt.approved_rows(db, cid, run.project_id) for cid in ids}
+    names = P._part_names(db, {r.alternate_id for rs in rows.values() for r in rs})
+    return {str(cid): [{"component_id": r.alternate_id, "name": (names.get(r.alternate_id) or {}).get("name", ""),
+                        "kind": r.kind, "note": r.note} for r in rs]
+            for cid, rs in rows.items() if rs}
+
+
 def _plan_draws(db: Session, run: M.ProductionRun, step: dict, n: int, made_at: str,
                 lots: dict | None, substitutes: dict | None = None,
                 auto_alternates: bool = True) -> tuple[list[dict], list[dict], list[str]]:
@@ -2654,6 +2667,9 @@ def craft_view(db: Session, run: M.ProductionRun) -> dict:
         "pln_per_usd": fx.pln_per_usd(db, run_pricing_date(run)),
         "graph": graph, "parts": {str(k): p for k, p in P._part_names(db, {
             c for s in graph["steps"] for c, _m in map(P.input_ref, s.get("inputs") or []) if c}).items()},
+        # Per bought step input: the alternates a step may draw in its place
+        # here (feedback #2), for the step dialog's choice.
+        "alternates": _input_alternates(db, run, graph),
         "stacks": st, "devices": devices,
         "gaps": [{"device_id": d.id, "serial": d.serial, "mac": d.mac} for d in gaps(db, run)],
         "bench_stack": run.bench_stack or None, "bench_left": bench_stack_left(db, run),

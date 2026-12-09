@@ -117,8 +117,13 @@ function StepDialog({ run, view, target, stepKey: initialStep, onClose }: {
   const [madeAt, setMadeAt] = useState(today());
   const [note, setNote] = useState("");
   const [lots, setLots] = useState<Record<string, number>>({});
+  const [subs, setSubs] = useState<Record<string, number>>({});
   const [stated, setStated] = useState("");
   const step = steps.find((s) => s.key === stepKey);
+  // Bought inputs with an approved alternate (feedback #2): the person may
+  // choose one to cover what the part's own stock cannot.
+  const altInputs = (step?.inputs ?? []).filter((i) => i.component_id
+    && !view.parts[String(i.component_id)]?.internal && view.alternates?.[String(i.component_id)]?.length);
   const isStated = STATABLE.includes(step?.kind ?? "");
   const preparedInputs = (step?.inputs ?? []).filter((i) => view.parts[String(i.component_id)]?.internal);
   // Named devices are judged one by one: a device that already has the step,
@@ -128,6 +133,7 @@ function StepDialog({ run, view, target, stepKey: initialStep, onClose }: {
   const body = (dry: boolean) => ({
     step_key: stepKey, made_at: madeAt, note, dry_run: dry,
     lots: Object.keys(lots).length ? lots : null,
+    substitutes: Object.keys(subs).length ? subs : null,
     ...(isStated ? { stated } : {}),
     ...(target.kind === "stack"
       ? { stack: target.stack.stack, qty: qty ?? 0 }
@@ -162,6 +168,13 @@ function StepDialog({ run, view, target, stepKey: initialStep, onClose }: {
           {p.problems.length ? (
             <span className="banner-error">{p.problems.map((x) => `${x.name}: ${x.problem}`).join("; ")}</span>
           ) : null}
+          {(p.alternates ?? []).map((a) => (
+            <span key={`${a.input_component_id}-${a.component_id}`}
+              className={a.kind === "manual" ? "banner-warn" : "banner-ok"}>
+              {a.qty} × {a.name}{a.chosen ? "" : ", taken because the part runs short"}
+              {a.kind === "manual" ? ` — change by hand: ${a.note || "see the alternate's note"}` : ""}
+            </span>
+          ))}
           {devices && !p.units ? null : (
             <>
               {p.units}{devices && p.refused.length ? ` of ${p.selected}` : ""} unit(s) take {p.draws.length ? p.draws.map((d) => `${d.qty} × ${d.name}${d.lot_adjustment_id ? ` (lot A${d.lot_adjustment_id})` : ""}`).join(", ") : "no parts"}
@@ -173,7 +186,8 @@ function StepDialog({ run, view, target, stepKey: initialStep, onClose }: {
       fields={
         <FieldGrid>
           <Field label="Step">
-            <select className="text" value={stepKey} onChange={(e) => { setStepKey(e.target.value); setLots({}); }}>
+            <select className="text" value={stepKey}
+              onChange={(e) => { setStepKey(e.target.value); setLots({}); setSubs({}); }}>
               {choices.map((s) => <option key={s.key} value={s.key}>{s.label || s.key}{s.required ? "" : " (optional)"}
                 {STATABLE.includes(s.kind ?? "") ? " — state it" : ""}</option>)}
             </select>
@@ -191,6 +205,29 @@ function StepDialog({ run, view, target, stepKey: initialStep, onClose }: {
           <Field label="Done on">
             <input className="text" type="date" value={madeAt} onChange={(e) => setMadeAt(e.target.value)} />
           </Field>
+          {altInputs.map((i) => {
+            const key = String(i.component_id);
+            const alts = view.alternates?.[key] ?? [];
+            return (
+              <Field key={`alt-${key}`} label={`Alternate for ${view.parts[key]?.name}`}
+                hint="its own stock first, the alternate covers the rest">
+                <select className="text" value={subs[key] ?? ""}
+                  onChange={(e) => {
+                    const rest = Object.fromEntries(Object.entries(subs).filter(([k]) => k !== key));
+                    setSubs(e.target.value ? { ...rest, [key]: Number(e.target.value) } : rest);
+                  }}>
+                  <option value="">
+                    {alts.some((a) => a.kind === "drop_in") ? "none chosen (drop-in when short)" : "none"}
+                  </option>
+                  {alts.map((a) => (
+                    <option key={a.component_id} value={a.component_id}>
+                      {a.name}{a.kind === "manual" ? " (manual change)" : " (drop-in)"}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            );
+          })}
           {preparedInputs.map((i) => (
             <Field key={i.component_id} label={`Lot of ${view.parts[String(i.component_id)]?.name}`}
               hint="one lot per click, so the units stay one pile">

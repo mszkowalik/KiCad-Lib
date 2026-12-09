@@ -14,6 +14,7 @@ import {
   unblockAlternate,
   updateAlternate,
   type AlternateBlockRow,
+  type AlternateKind,
   type ComponentAlternateRow,
   type ComponentAlternates,
 } from "../api";
@@ -23,6 +24,11 @@ import { useDialog } from "./Dialog";
 import FoldSection, { StatChip } from "./FoldSection";
 import { ErrorBanner } from "./Ui";
 import { useLoad } from "./useLoad";
+
+const KIND_OPTIONS = [
+  { value: "drop_in", label: "Drop-in: fits 1:1, a step may draw it when the part runs short" },
+  { value: "manual", label: "Manual: needs a change by hand, a step draws it only when chosen" },
+];
 
 export default function AlternatesCard({ compId, name }: { compId: number; name: string }) {
   const dialog = useDialog();
@@ -50,13 +56,22 @@ export default function AlternatesCard({ compId, name }: { compId: number; name:
   async function approve(altId: number | null) {
     setPicking(false);
     if (!altId) return;
-    const note = await dialog.prompt(`Why may it replace ${name}? (shown to everybody who plans or buys it)`, {
-      title: "Approve alternate",
-      maxLength: 500,
-      placeholder: "e.g. same value, case and voltage; ESR lower",
-    });
+    const kind = await dialog.select("Does it fit 1:1?", KIND_OPTIONS, { title: "Approve alternate", confirmLabel: "Next" });
+    if (!kind) return;
+    const note = await dialog.prompt(
+      kind === "manual"
+        ? `What must be changed by hand when it replaces ${name}? (shown at the production step)`
+        : `Why may it replace ${name}? (shown to everybody who plans or buys it)`,
+      {
+        title: "Approve alternate",
+        maxLength: 500,
+        placeholder: kind === "manual"
+          ? "e.g. shorter body, drill the hole to 4.2 mm"
+          : "e.g. same value, case and voltage; ESR lower",
+      },
+    );
     if (note === null) return;
-    await run(() => approveAlternate(compId, { alternate_id: altId, note }));
+    await run(() => approveAlternate(compId, { alternate_id: altId, kind: kind as AlternateKind, note }));
   }
 
   async function block(r: ComponentAlternateRow) {
@@ -122,12 +137,34 @@ export default function AlternatesCard({ compId, name }: { compId: number; name:
         />
       ),
     },
-    { key: "note", label: "Why", width: 28, className: "muted", get: (r) => r.note || "—", title: (r) => r.note },
+    {
+      key: "kind",
+      label: "Fit",
+      width: 12,
+      interactive: false,
+      sortable: true,
+      get: (r) => r.kind,
+      title: () => "Drop-in: a production step draws it on its own when the part runs short. "
+        + "Manual: only when the step's click chooses it; the note says what to change.",
+      render: (r) => (
+        <select
+          className="text"
+          value={r.kind}
+          disabled={busy}
+          onChange={(e) => run(() => updateAlternate(compId, r.id, { kind: e.target.value as AlternateKind }))}
+        >
+          <option value="drop_in">drop-in</option>
+          <option value="manual">manual</option>
+        </select>
+      ),
+    },
+    { key: "note", label: "Why / what to change", width: 22, className: "muted", get: (r) => r.note || "—",
+      title: (r) => r.note },
     { key: "created_by", label: "By", width: 13, className: "muted dim", get: (r) => r.created_by },
     {
       key: "actions",
       label: "",
-      width: 25,
+      width: 19,
       interactive: false,
       get: () => "",
       render: (r) => (
@@ -198,7 +235,9 @@ export default function AlternatesCard({ compId, name }: { compId: number; name:
       {error || err ? <ErrorBanner message={error || err || ""} /> : null}
       <p className="muted dim">
         An approved alternate may replace this part in every project without a schematic change: its stock and
-        purchases count as this part in a plan, and a batch that fitted it raises no finding. One direction only.
+        purchases count as this part in a plan, and a batch that fitted it raises no finding. A production step
+        draws a drop-in alternate on its own when the part runs short, and a manual one only when the click
+        chooses it. One direction only.
       </p>
       {rows.length ? <DataTable rows={rows} columns={altCols} rowKey={(r) => String(r.id)} /> : null}
       {of.length ? (

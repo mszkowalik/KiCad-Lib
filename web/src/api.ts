@@ -9427,6 +9427,8 @@ export interface CraftView {
   version_no: number;
   graph: ProcessGraph;
   parts: Record<string, ProcessPartName>;
+  /** per bought step input (component id): the alternates a step may draw in its place */
+  alternates?: Record<string, StepInputAlternate[]>;
   stacks: CraftStack[];
   devices: CraftDevice[];
   gaps: { device_id: number; serial: string | null; mac: string | null }[];
@@ -9525,6 +9527,25 @@ export interface CraftSelection {
   chosen?: "stack" | "scanned" | "list";
 }
 
+export interface StepInputAlternate {
+  component_id: number;
+  name: string;
+  kind: AlternateKind;
+  note: string;
+}
+
+/** An alternate a step draws in place of its input (feedback #2). */
+export interface StepPlanAlternate {
+  input_component_id: number;
+  component_id: number;
+  name: string;
+  qty: number;
+  kind: AlternateKind;
+  note: string;
+  /** named in the click; false = a drop-in the step took on its own */
+  chosen: boolean;
+}
+
 export interface StepPlan {
   dry_run: boolean;
   step: string;
@@ -9541,6 +9562,7 @@ export interface StepPlan {
   per_unit_usd: number;
   shortages: TransformShortage[];
   problems: { component_id: number; name: string; needed?: number; problem: string }[];
+  alternates?: StepPlanAlternate[];
   step_run_id?: number;
 }
 
@@ -9801,7 +9823,8 @@ export interface StepsPlan {
 /** One or more steps on one group of named devices, as one write. */
 export function craftSteps(runId: number, body: {
   step_keys: string[]; device_ids: number[]; chosen: "scanned" | "list";
-  made_at?: string; lots?: Record<string, number> | null; note?: string; stated?: string; dry_run: boolean;
+  made_at?: string; lots?: Record<string, number> | null; note?: string; stated?: string;
+  substitutes?: Record<string, number> | null; dry_run: boolean;
 }): Promise<StepsPlan> {
   return request(`/api/runs/${runId}/craft/steps`, jsonBody("POST", body));
 }
@@ -9812,6 +9835,8 @@ export function craftStep(runId: number, body: CraftSelection & {
   stated?: string;
   /** on named devices: run on the units that can take the step, skip the refused ones */
   skip_refused?: boolean;
+  /** input component id -> the approved alternate that covers what its own stock cannot */
+  substitutes?: Record<string, number> | null;
   dry_run: boolean;
 }): Promise<StepPlan> {
   return request(`/api/runs/${runId}/craft/step`, jsonBody("POST", body));
@@ -11612,10 +11637,15 @@ export interface ComponentAlternateRow {
   alternate_id: number;
   alternate_name: string;
   buy: boolean;
+  /** drop_in: a production step draws it on its own when the part runs short;
+   *  manual: only when the step's click names it, and `note` says what to change */
+  kind: AlternateKind;
   note: string;
   created_by: string;
   created_at: string;
 }
+
+export type AlternateKind = "drop_in" | "manual";
 
 export interface AlternateBlockRow {
   id: number;
@@ -11645,7 +11675,7 @@ export function getComponentAlternates(componentId: number, signal?: AbortSignal
 
 export function approveAlternate(
   componentId: number,
-  body: { alternate_id: number; buy?: boolean; note?: string },
+  body: { alternate_id: number; buy?: boolean; kind?: AlternateKind; note?: string },
 ): Promise<ComponentAlternates> {
   return request(`/api/components/${componentId}/alternates`, {
     method: "POST",
@@ -11657,7 +11687,7 @@ export function approveAlternate(
 export function updateAlternate(
   componentId: number,
   rowId: number,
-  body: { buy?: boolean; note?: string },
+  body: { buy?: boolean; kind?: AlternateKind; note?: string },
 ): Promise<ComponentAlternates> {
   return request(`/api/components/${componentId}/alternates/${rowId}`, {
     method: "PATCH",
