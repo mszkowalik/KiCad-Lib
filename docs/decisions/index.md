@@ -146,6 +146,7 @@ is `NNNN-title-with-dashes.md`, four digits, no gaps skipped on purpose.
 | [0114](0114-a-browser-sign-in-also-takes-the-home-ldap-password.md) | A browser sign-in also takes the home LDAP password, for an account an admin linked to a uid; the local password stays, the directory never makes accounts or roles | Access control, deployment |
 | [0115](0115-a-scrapped-unit-gives-back-the-parts-taken-out-of-it.md) | A scrapped unit gives back its `salvageable` parts to stock at their draw price, the return leaves its price and the scrap loss, and a repaired unit can come back from scrap | Backend, frontend, production, costs |
 | [0116](0116-the-salvage-flag-comes-from-the-batchs-current-version.md) | The `salvageable` flag comes from the version the batch is on now, the part from the click's own version; a step the current version lacks keeps its click's flag (supersedes item 8 of [0115](0115-a-scrapped-unit-gives-back-the-parts-taken-out-of-it.md)) | Backend, production, costs |
+| [0117](0117-the-platform-serves-gloss.md) | Serve Gloss (Altium's Gloss Selected for the PCB editor) as a fifth package of the personal PCM repository, built like Select Similar: the source is `services/gloss_plugin/`, `pcm.py` zips its top-level files, the package declares `runtime: ipc` and KiCad 10.0, its version is the manual `GLOSS_VERSION`, it carries no token, and its files enter the build tag without a `BUILDER_REV` bump | KiCad client, PCM, deployment |
 
 ## Proposed
 

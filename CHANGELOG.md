@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-09 (Gloss in the Plugin and Content Manager)
+
+- **Gloss installs from the 7Sigma repository** (decision 0117). It is Altium's Gloss Selected for
+  the KiCad 10 PCB editor. It straightens tracks, pulls track ends to the pad or via centre, moves
+  via holes off pads, snaps vias and tracks to a grid, and pulls parallel tracks together or spreads
+  them out. Preview shows what would change, and Undo reverts a run. In KiCad, open the Plugin and
+  Content Manager, click Refresh, and install Gloss from Plugins. The other four packages keep their
+  versions, so the PCM offers no update for them.
+
 ## 2026-12-09 (salvage flag from the batch's current version)
 
 - **A scrap offers the salvageable parts of units built before the flag existed** (decision 0116). The

@@ -4,7 +4,7 @@ Serves the whole 7Sigma library as installable KiCad *content packages*: the
 user adds ONE repository URL in KiCad's Plugin and Content Manager and
 installs the library from inside KiCad — no sync script.
 
-Four packages, each versioned from ITS OWN content (so a symbols change
+Five packages, each versioned from ITS OWN content (so a symbols change
 never re-flags the 1.4 GB models package):
 
   com.sevensigma.library   base symbols + footprints — the ~50 unique
@@ -22,6 +22,9 @@ never re-flags the 1.4 GB models package):
                            for the PCB editor (decisions 0096, 0100; source
                            in select_similar_plugin/). Shared by every user:
                            it carries no token, so nothing personalises it
+  com.sevensigma.gloss     IPC action plugin — Altium's Gloss Selected for
+                           the PCB editor (decision 0117; source in
+                           gloss_plugin/). Shared, like Select Similar
 
 PCM specifics this module encodes:
   * KiCad auto-registers installed libraries in the GLOBAL tables with a
@@ -71,6 +74,8 @@ PLUGIN_VERSION = "1.5.1"  # bump when the plugin source changes — PCM update d
 # plugin source without bumping this is a silent no-op — it happened twice.
 SIMILAR_ID = "com.sevensigma.select-similar"
 SIMILAR_VERSION = "1.0.0"  # the same manual rule as PLUGIN_VERSION, for Select Similar
+GLOSS_ID = "com.sevensigma.gloss"
+GLOSS_VERSION = "1.0.0"  # the same manual rule as PLUGIN_VERSION, for Gloss
 MODELS_INSTALL_DIR = MODELS_ID.replace(".", "_")
 LIB_INSTALL_DIR = LIB_ID.replace(".", "_")
 PCM_FP_PREFIX = "PCM_"  # KiCad's hardcoded auto-registration nickname prefix
@@ -84,7 +89,7 @@ SCHEMA = "https://go.kicad.org/pcm/schemas/v1"
 BUILDER_REV = 13  # bump when the package builder output changes for the same mirror
 # ^ AND whenever anything in THIS FILE changes what a package advertises —
 # PLUGIN_VERSION, a package name/description, a manifest field. `tag` hashes the
-# mirror digest and the FILE contents of the two plugins only, so a pcm.py-only edit leaves
+# mirror digest and the FILE contents of the plugins only, so a pcm.py-only edit leaves
 # the tag unchanged, `meta-<tag>.json` still exists, and ensure_built returns the
 # cached meta without ever reaching _resolve_package. A PLUGIN_VERSION bump on
 # its own therefore reaches nobody: verified 2026-07-31, the repository kept
@@ -137,6 +142,8 @@ _SIMILAR_SRC = Path(__file__).parent / "select_similar_plugin"
 # In the folder for people and agents, not for KiCad. tests/ is a folder and
 # never ships; icon-pcm.png ships as the package icon, not as a plugin file.
 _SIMILAR_NOT_SHIPPED = {"README.md", "CLAUDE.md", "icon-pcm.png"}
+_GLOSS_SRC = Path(__file__).parent / "gloss_plugin"
+_GLOSS_NOT_SHIPPED = _SIMILAR_NOT_SHIPPED  # tests/ and tools/ are folders: never shipped
 # The same for the sync plugin. Until 2026-11-01 its CLAUDE.md went into every
 # user's KiCad plugins folder, and each edit of that document rebuilt the
 # repository under an unchanged plugin version.
@@ -295,24 +302,43 @@ def _build_plugin_zip(path: Path) -> int:
     return size
 
 
-def _similar_files() -> list[tuple[str, bytes]]:
-    """Select Similar's zip members: every top-level file of its folder goes to
-    plugins/ verbatim, so a module added there ships without an edit here."""
+def _tool_files(src: Path, not_shipped: set) -> list[tuple[str, bytes]]:
+    """A shared tool plugin's zip members: every top-level file of its folder
+    goes to plugins/ verbatim, so a module added there ships without an edit
+    here. Its icon-pcm.png is the package icon."""
     out: list[tuple[str, bytes]] = []
-    for f in sorted(_SIMILAR_SRC.iterdir()):
-        if not f.is_file() or f.name.startswith(".") or f.name in _SIMILAR_NOT_SHIPPED:
+    for f in sorted(src.iterdir()):
+        if not f.is_file() or f.name.startswith(".") or f.name in not_shipped:
             continue
         out.append((f"plugins/{f.name}", f.read_bytes()))
-    out.append(("resources/icon.png", (_SIMILAR_SRC / "icon-pcm.png").read_bytes()))
+    out.append(("resources/icon.png", (src / "icon-pcm.png").read_bytes()))
     return out
 
 
+def _similar_files() -> list[tuple[str, bytes]]:
+    return _tool_files(_SIMILAR_SRC, _SIMILAR_NOT_SHIPPED)
+
+
+def _gloss_files() -> list[tuple[str, bytes]]:
+    return _tool_files(_GLOSS_SRC, _GLOSS_NOT_SHIPPED)
+
+
+def _zip_of(files) -> "callable":
+    def build(path: Path) -> int:
+        size = 0
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for arcname, data in files():
+                size += _zip_add(zf, arcname, data)
+        return size
+    return build
+
+
 def _build_similar_zip(path: Path) -> int:
-    size = 0
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for arcname, data in _similar_files():
-            size += _zip_add(zf, arcname, data)
-    return size
+    return _zip_of(_similar_files)(path)
+
+
+def _build_gloss_zip(path: Path) -> int:
+    return _zip_of(_gloss_files)(path)
 
 
 
@@ -523,6 +549,16 @@ def _packages_document(packages_meta: dict, token: str = "") -> dict:
             "plugin", packages_meta["similar"], kicad_version="10.0", token=token,
             runtime="ipc",
         ))
+    if "gloss" in packages_meta:
+        packages["packages"].append(_package_entry(
+            GLOSS_ID, "Gloss",
+            "Altium's Gloss Selected for the PCB editor: straighten tracks, pull "
+            "track ends to the pad or via centre, move via holes off pads, snap to "
+            "a grid, and pull parallel tracks together or spread them out. Undo "
+            "reverts a run.",
+            "plugin", packages_meta["gloss"], kicad_version="10.0", token=token,
+            runtime="ipc",
+        ))
     return packages
 
 
@@ -582,7 +618,10 @@ def ensure_built() -> dict | None:
     similar_hash = hashlib.sha256(
         b"".join(name.encode() + data for name, data in _similar_files())
     ).hexdigest()
-    tag = f"{hashlib.sha256(f'{digest}:{plugin_hash}:{similar_hash}'.encode()).hexdigest()[:12]}r{BUILDER_REV}"
+    gloss_hash = hashlib.sha256(
+        b"".join(name.encode() + data for name, data in _gloss_files())
+    ).hexdigest()
+    tag = f"{hashlib.sha256(f'{digest}:{plugin_hash}:{similar_hash}:{gloss_hash}'.encode()).hexdigest()[:12]}r{BUILDER_REV}"
     meta_path = out / f"meta-{tag}.json"
     with _lock:
         if meta_path.exists():
@@ -609,6 +648,10 @@ def ensure_built() -> dict | None:
             "similar": _resolve_package(
                 out, prev, "similar", similar_hash, SIMILAR_VERSION, "similar",
                 _build_similar_zip, pinned_version=True,
+            ),
+            "gloss": _resolve_package(
+                out, prev, "gloss", gloss_hash, GLOSS_VERSION, "gloss",
+                _build_gloss_zip, pinned_version=True,
             ),
         }
         packages = _packages_document(packages_meta)

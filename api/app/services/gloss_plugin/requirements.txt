@@ -1,0 +1,6 @@
+# KiCad builds the plugin's virtual environment from this file. It must exist,
+# or the environment setup aborts and the toolbar button never appears.
+#
+# Gloss ran on kicad-python 0.8.0 with KiCad 10.0.8 (verified 2026-12-09).
+# It needs pynng, which has wheels for KiCad's bundled Python 3.9.
+kicad-python==0.8.0
