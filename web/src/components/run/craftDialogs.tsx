@@ -36,6 +36,7 @@ import {
   craftRelink,
   craftReopen,
   craftScrap,
+  craftRestore,
   craftStep,
   craftSwap,
   errorMessage,
@@ -57,9 +58,12 @@ import {
   type RebuildUndoPlan,
   type RepinPlan,
   type RunInfo,
+  type SalvageItem,
+  type SalvageOption,
+  type ScrapPlan,
   type StepPlan,
 } from "../../api";
-import { plural, pln, today } from "../../format";
+import { plural, pln, today, usd } from "../../format";
 import { parseScanSheet } from "../../scanSheet";
 import { Link } from "react-router-dom";
 import { useClicks } from "./useClicks";
@@ -661,21 +665,69 @@ function RelinkDialog({ run, view, id, onClose }: {
   );
 }
 
+/** A part a scrapped device can give back, as one row of the salvage table. */
+interface SalvageRow {
+  key: string; device_id: number; device: string; step: string; label: string;
+  component_id: number | null; mpn: string; name: string; max: number; unit: number | null; deflt: number;
+}
+
+function salvageRows(opts: SalvageOption[]): SalvageRow[] {
+  return opts.flatMap((o) => o.steps.flatMap((s) => s.inputs.flatMap((i) => i.parts.map((p) => ({
+    key: `${o.device_id}|${s.step}|${p.component_id ?? `m${p.mpn}`}`,
+    device_id: o.device_id, device: o.device, step: s.step, label: s.label,
+    component_id: p.component_id, mpn: p.mpn, name: p.name, max: i.qty, unit: p.unit_cost_usd,
+    // what the click drew of this part per unit, whole pieces
+    deflt: Math.min(i.qty, Math.round(p.drawn_per_unit)),
+  })))));
+}
+
 function ScrapDialog({ run, target, onClose }: { run: RunInfo; target: Target; onClose: (c: boolean) => void }) {
   const [qty, setQty] = useState<number | null>(1);
   const [reason, setReason] = useState("");
+  // Decision 0115: the parts that came out whole, ticked by the operator.
+  const [taken, setTaken] = useState<Record<string, number>>({});
+  const salvage = (rows: SalvageRow[]): SalvageItem[] => rows.filter((r) => (taken[r.key] ?? 0) > 0).map((r) => ({
+    device_id: r.device_id, step: r.step, component_id: r.component_id, mpn: r.mpn, qty: taken[r.key],
+  }));
+  const [rows, setRows] = useState<SalvageRow[]>([]);
+  const back = rows.reduce((t, r) => t + (taken[r.key] ?? 0) * (r.unit ?? 0), 0);
   return (
-    <DryRunDialog<{ units: number; disposed?: number; refused?: { unit: string; why: string[] }[] }>
+    <DryRunDialog<ScrapPlan>
       title="Scrap units"
-      intro="Their price is carried by the other units of the batch they came from, until that batch is closed."
+      intro="Their price is carried by the other units of the batch they came from, until that batch is closed. Parts that came out whole go back to stock: tick them after Preview."
       onClose={onClose}
-      run={(dry) => craftScrap(run.id, {
-        reason, dry_run: dry,
-        ...(target.kind === "stack" ? { stack: target.stack.stack, qty: qty ?? 0 } : { device_ids: target.ids, chosen: target.chosen }),
-      })}
+      wide
+      run={async (dry) => {
+        const p = await craftScrap(run.id, {
+          reason, dry_run: dry,
+          ...(target.kind === "stack" ? { stack: target.stack.stack, qty: qty ?? 0 } : { device_ids: target.ids, chosen: target.chosen }),
+          ...(dry ? {} : { salvage: salvage(rows) }),
+        });
+        if (dry) setRows(salvageRows(p.salvage_options ?? []));
+        return p;
+      }}
       describe={(p) => (p.refused?.length
         ? <span className="banner-error">Refused: {refusedText(p.refused)}</span>
-        : <>{p.units} unit(s) will be scrapped{p.disposed ? `, and ${p.disposed} named device(s) recorded as disposed of` : ""}.</>)}
+        : <>{p.units} unit(s) will be scrapped{p.disposed ? `, and ${p.disposed} named device(s) recorded as disposed of` : ""}
+          {back ? `. Parts worth ${usd(back)} go back to stock` : ""}.</>)}
+      detail={() => (rows.length ? (
+        <DataTable rows={rows} rowKey={(r) => r.key} columns={[
+          { key: "device", label: "Device", width: 20, get: (r) => r.device },
+          { key: "step", label: "Step", width: 25, get: (r) => r.label },
+          { key: "part", label: "Part", width: 35, get: (r) => r.name },
+          { key: "qty", label: "Back to stock", width: 20, interactive: false, get: (r) => taken[r.key] ?? 0,
+            render: (r) => (
+              <span className="btn-row">
+                <input type="checkbox" checked={(taken[r.key] ?? 0) > 0}
+                  onChange={(e) => setTaken((t) => ({ ...t, [r.key]: e.target.checked ? (r.deflt || r.max) : 0 }))} />
+                {(taken[r.key] ?? 0) > 0 ? (
+                  <NumberInput className="row-input" value={taken[r.key]} min={1} max={r.max}
+                    onChange={(v) => setTaken((t) => ({ ...t, [r.key]: v ?? 0 }))} />
+                ) : null}
+              </span>
+            ) },
+        ]} />
+      ) : target.kind === "devices" ? <p className="muted dim">These devices have no salvageable part: the process marks none, or their steps drew none.</p> : null)}
       fields={
         <FieldGrid>
           {target.kind === "stack" ? (
@@ -683,6 +735,30 @@ function ScrapDialog({ run, target, onClose }: { run: RunInfo; target: Target; o
               <NumberInput className="text" value={qty} min={1} max={target.stack.count} onChange={setQty} />
             </Field>
           ) : null}
+          <Field label="Why" wide hint="required">
+            <AutoTextarea className="text" value={reason} onChange={(e) => setReason(e.target.value)} />
+          </Field>
+        </FieldGrid>
+      }
+    />
+  );
+}
+
+function RestoreDialog({ run, ids, chosen, onClose }: {
+  run: RunInfo; ids: number[]; chosen: "scanned" | "list"; onClose: (c: boolean) => void;
+}) {
+  const [reason, setReason] = useState("");
+  return (
+    <DryRunDialog<{ units: number; refused: { unit: string; why: string[] }[] }>
+      title="Restore from scrap"
+      intro={`${ids.length} scrapped device(s) come back into work after a repair. Steps whose parts were salvaged must be done again.`}
+      onClose={onClose}
+      run={(dry) => craftRestore(run.id, { device_ids: ids, chosen, reason, dry_run: dry })}
+      describe={(p) => (p.refused.length
+        ? <span className="banner-error">Refused: {refusedText(p.refused)}</span>
+        : <>{p.units} device(s) will be active again.</>)}
+      fields={
+        <FieldGrid>
           <Field label="Why" wide hint="required">
             <AutoTextarea className="text" value={reason} onChange={(e) => setReason(e.target.value)} />
           </Field>
@@ -941,7 +1017,7 @@ export type CraftModal =
   | { kind: "receive" } | { kind: "found" } | { kind: "finish" }
   | { kind: "scrap"; target: Target } | { kind: "merge"; ids: number[] }
   | { kind: "assembly" } | { kind: "link"; lineIds: number[]; label: string }
-  | { kind: "repin" } | { kind: "reopen" } | { kind: "swap" } | { kind: "relink" };
+  | { kind: "repin" } | { kind: "reopen" } | { kind: "restore" } | { kind: "swap" } | { kind: "relink" };
 
 /** Every dialog a crafted batch opens, in one place, for the tabs that open them.
  *  `ids` and `chosen` are the devices of the scan group. */
@@ -990,6 +1066,8 @@ export function CraftModals({ modal, run, craft, ids, chosen, onClose, onCloseKe
       return <RepinDialog run={run} view={view} onClose={onClose} />;
     case "reopen":
       return <ReopenDialog run={run} ids={ids} chosen={chosen} onClose={onClose} />;
+    case "restore":
+      return <RestoreDialog run={run} ids={ids} chosen={chosen} onClose={onClose} />;
     case "swap":
       return <SwapDialog run={run} view={view} id={ids[0]} label={label} onClose={onClose} />;
     case "relink":

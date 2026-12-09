@@ -3184,7 +3184,7 @@ def batch_step(run_id: int, step_key: str, stack: str = "", qty: int = 0, device
 
 @beta_tool
 def batch_units(run_id: int, action: str, devices: str = "", stack: str = "", qty: int = 0,
-                reason: str = "", dry_run: bool = True) -> str:
+                reason: str = "", salvage: str = "", dry_run: bool = True) -> str:
     """Change units of a batch, as the batch screen does. Run with dry_run=true
     first and read the plan.
     - "finish": mark devices finished. A device that misses a required step is
@@ -3193,17 +3193,24 @@ def batch_units(run_id: int, action: str, devices: str = "", stack: str = "", qt
       Only a device on our shelf (in stock or returned) can be reopened; take it
       out of an open shipment first (shipment_devices). Needs `reason`.
     - "scrap": scrap units — devices, or N units of a stack (a board that is
-      disposed). Needs `reason`.
+      disposed). Needs `reason`. The dry run lists `salvage_options`: the
+      parts each device can give back to stock (decision 0115). Name them
+      in `salvage` to put them back.
+    - "restore": scrapped devices back into work after a repair. Needs
+      `reason`. Steps whose parts were salvaged must be done again.
     - "merge": give gap devices (programmed with no unit behind them) a unit
       from `stack`, which must be ready for programming.
 
     Args:
         run_id: The batch id.
-        action: finish | reopen | scrap | merge.
+        action: finish | reopen | scrap | restore | merge.
         devices: Serials or MACs, separated by commas or spaces.
         stack: For scrap of unnamed units, or the stack a merge takes from.
         qty: With scrap from a stack: how many units.
-        reason: Required for reopen and scrap; the note for finish.
+        reason: Required for reopen, scrap and restore; the note for finish.
+        salvage: With scrap: the parts that came out whole, as a JSON list of
+            {"device": serial or MAC, "step": step key, "component_id": id
+            (or "mpn"), "qty": per device}, taken from `salvage_options`.
         dry_run: true (default) returns the plan and writes nothing.
     """
     from ..routers import process as proc
@@ -3218,13 +3225,20 @@ def batch_units(run_id: int, action: str, devices: str = "", stack: str = "", qt
         return _route(proc.craft_reopen, run_id, proc.ReopenIn(codes=codes, chosen="list", reason=reason,
                                                                dry_run=dry_run))
     if action == "scrap":
+        try:
+            items = [proc.SalvageItem(**x) for x in json.loads(salvage)] if salvage.strip() else None
+        except (ValueError, TypeError) as e:
+            return json.dumps({"error": f"salvage must be a JSON list of parts: {e}"})
         return _route(proc.craft_scrap, run_id, proc.ScrapIn(stack=stack, qty=qty, codes=codes,
                                                              chosen="" if stack else "list", reason=reason,
-                                                             dry_run=dry_run))
+                                                             salvage=items, dry_run=dry_run))
+    if action == "restore":
+        return _route(proc.craft_restore, run_id, proc.ReopenIn(codes=codes, chosen="list", reason=reason,
+                                                                dry_run=dry_run))
     if action == "merge":
         return _route(proc.craft_merge, run_id, proc.MergeIn(stack=stack, codes=codes, chosen="list",
                                                              dry_run=dry_run))
-    return json.dumps({"error": "action must be finish, reopen, scrap or merge"})
+    return json.dumps({"error": "action must be finish, reopen, scrap, restore or merge"})
 
 
 @beta_tool

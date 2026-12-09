@@ -291,6 +291,9 @@ def check(db: Session, project_id: int, graph: dict) -> dict:
         for inp in s.get("inputs") or []:
             cid, mpn = input_ref(inp)
             qty = inp.get("qty")
+            # Decision 0115: a part that can come out of a broken unit whole.
+            if "salvageable" in inp and not isinstance(inp["salvageable"], bool):
+                errors.append(f"step {label.get(s.get('key'))!r}: 'salvageable' is true or false")
             if cid is None and mpn:
                 if not isinstance(qty, (int, float)) or qty <= 0:
                     errors.append(f"step {label.get(s.get('key'))!r}: {mpn} needs a quantity above zero")

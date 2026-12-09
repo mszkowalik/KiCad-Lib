@@ -981,10 +981,16 @@ def pool_state(db: Session, project_id: int | None = None, as_of: str | None = N
             # the basis, and a long sequence of below-average snaps once drained
             # the quantity but not the value, leaving 1 phantom piece "worth"
             # $125.66 that repriced every CH340B on the next plan.
-            taken = min(q, max(p["_avg_qty"], 0.0))
-            basis_avg = p["_avg_value"] / p["_avg_qty"] if p["_avg_qty"] > 0.0001 else 0.0
-            p["_avg_qty"] -= taken
-            p["_avg_value"] = max(p["_avg_value"] - taken * basis_avg, 0.0)
+            if q < 0:
+                # A part given back (a salvage, decision 0115) joins the basis
+                # at the price it was drawn at, as a receipt does.
+                p["_avg_qty"] += -q
+                p["_avg_value"] += -q * (unit or 0.0)
+            else:
+                taken = min(q, max(p["_avg_qty"], 0.0))
+                basis_avg = p["_avg_value"] / p["_avg_qty"] if p["_avg_qty"] > 0.0001 else 0.0
+                p["_avg_qty"] -= taken
+                p["_avg_value"] = max(p["_avg_value"] - taken * basis_avg, 0.0)
         else:  # adjustment: negative = attrition / write-off
             q = row.qty or 0.0
             p["qty"] += q

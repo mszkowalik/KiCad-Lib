@@ -29,6 +29,7 @@ What these pin down:
 Run from `api/`, with the dev database up:
     python -m pytest tests/costs/test_twins.py -q
 """
+import copy
 import pathlib
 import sys
 
@@ -2768,3 +2769,109 @@ def test_the_board_counts_an_alternate_stock_toward_what_can_go(db, world):
     assert inp["on_hand"] == 5
     assert [(a["component_id"], a["kind"], a["on_hand"]) for a in inp["alternates"]] == [(alt.id, "manual", 50)]
     assert inp["covers"] == 55 and field["can_go"] == 10
+
+
+# ------------------------------------------------- salvage (decision 0115)
+
+def _salvageable(db, world):
+    """Publish a version where the enclosure (a prepared part) and the sticker
+    can come out of a scrapped unit, and run B1 on it."""
+    g = copy.deepcopy(P._graph(world["v"]))
+    for s in g["steps"]:
+        if s["key"] in ("enclose", "sticker"):
+            for inp in s["inputs"]:
+                inp["salvageable"] = True
+    v = P.compose(db, world["project"].id, actor="test", graph=g)
+    P.publish(db, v, actor="test", comment="salvageable parts")
+    world["b1"].process_version_id = v.id
+    db.flush()
+    return v
+
+
+def _broken(db, world, n=41):
+    _salvageable(db, world)
+    d, tw = _crafted_device(db, world, n)
+    T.apply_step(db, world["b1"], step_key="sticker", device_ids=[d.id], chosen="scanned", dry_run=False)
+    return d, tw
+
+
+def _lot_left(db, world):
+    return sum(lt["remaining"] for lt in P.prepared_lots(db, {world["glued"].id}, open_only=True))
+
+
+def _salvage_both(world, d):
+    return [{"device_id": d.id, "step": "enclose", "component_id": world["glued"].id, "qty": 1},
+            {"device": d.serial, "step": "sticker", "component_id": world["sticker"].id, "qty": 1}]
+
+
+def test_a_scrap_gives_salvaged_parts_back_to_stock_at_their_draw_price(db, world):
+    d, tw = _broken(db, world)
+    assert T.prices(db, [tw])[tw.id]["own_parts_usd"] == pytest.approx(3.2)
+    lot_before = _lot_left(db, world)
+    stickers = P.bought_on_hand(db, {world["sticker"].id}, None)[world["sticker"].id]
+    plan = T.scrap(db, world["b1"], device_ids=[d.id], chosen="list", reason="dead modem")
+    opts = {s["step"]: s for s in plan["salvage_options"][0]["steps"]}
+    assert set(opts) == {"enclose", "sticker"}
+    assert opts["enclose"]["inputs"][0]["parts"][0]["drawn_per_unit"] == 1
+    plan = T.scrap(db, world["b1"], device_ids=[d.id], chosen="list", reason="dead modem",
+                   salvage=_salvage_both(world, d), dry_run=False)
+    assert plan["salvaged_usd"] == pytest.approx(3.2)
+    assert _lot_left(db, world) == pytest.approx(lot_before + 1)
+    assert P.bought_on_hand(db, {world["sticker"].id}, None)[world["sticker"].id] == pytest.approx(stickers + 1)
+    assert T.prices(db, [tw])[tw.id]["own_parts_usd"] == pytest.approx(0.0)
+    sh = T.origin_shares(db, [world["b1"].id])[world["b1"].id]
+    assert sh["scrap_carried_usd"] == pytest.approx(100.0)   # the assembly only; the parts went back
+    salvage = db.query(M.Click).filter(M.Click.step_kind == "salvage").all()
+    assert sorted(c.step_key for c in salvage) == ["salvage:enclose", "salvage:sticker"]
+
+
+def test_salvage_refuses_a_part_that_is_not_salvageable_or_too_many(db, world):
+    d, _tw = _broken(db, world, 42)
+    T.apply_step(db, world["b1"], step_key="leaflet", device_ids=[d.id], chosen="scanned", dry_run=False)
+    for item in ({"device_id": d.id, "step": "leaflet", "component_id": world["leaflet"].id, "qty": 1},
+                 {"device_id": d.id, "step": "enclose", "component_id": world["glued"].id, "qty": 2},
+                 {"device_id": d.id, "step": "sticker", "component_id": world["leaflet"].id, "qty": 1}):
+        with pytest.raises(HTTPException) as e:
+            T.scrap(db, world["b1"], device_ids=[d.id], chosen="list", reason="x", salvage=[item])
+        assert e.value.status_code == 409
+
+
+def test_a_restored_unit_must_take_its_salvaged_step_again(db, world):
+    d, tw = _broken(db, world, 43)
+    T.scrap(db, world["b1"], device_ids=[d.id], chosen="list", reason="dead modem",
+            salvage=_salvage_both(world, d)[:1], dry_run=False)
+    with pytest.raises(HTTPException):
+        T.restore(db, world["b1"], device_ids=[d.id], chosen="list", reason="", dry_run=False)
+    T.restore(db, world["b1"], device_ids=[d.id], chosen="list", reason="modem replaced", dry_run=False)
+    db.expire_all()
+    assert (db.get(M.Unit, tw.id).status, db.get(M.DeviceUnit, d.id).state) == ("active", "in_stock")
+    done = T.done_steps(db, [tw.id])[tw.id]
+    assert "enclose" not in done and "sticker" in done
+    graph = P._graph(db.get(M.ProcessVersion, world["b1"].process_version_id))
+    laser = P.step_map(graph)["laser"]
+    assert T.needs_met(graph, laser, done, T.since_reopen(db, [tw.id]).get(tw.id))
+    T.apply_step(db, world["b1"], step_key="enclose", device_ids=[d.id], chosen="scanned", dry_run=False)
+    assert "enclose" in T.done_steps(db, [tw.id])[tw.id]
+    with pytest.raises(HTTPException):
+        T.restore(db, world["b1"], device_ids=[d.id], chosen="list", reason="again", dry_run=False)
+
+
+def test_undoing_a_salvage_scrap_takes_the_parts_back_and_waits_when_they_are_gone(db, world):
+    from app.routers import process as pr
+
+    d, tw = _broken(db, world, 44)
+    body = pr.ScrapIn(device_ids=[d.id], chosen="list", reason="dead modem", dry_run=False,
+                      salvage=[pr.SalvageItem(**x) for x in _salvage_both(world, d)[1:]])
+    res = pr.craft_scrap(world["b1"].id, body, db=db)
+    left = P.bought_on_hand(db, {world["sticker"].id}, None)[world["sticker"].id]
+    core.adjustment(db, component_id=world["sticker"].id, qty=-left, unit_cost_usd=None, at="2099-01-01",
+                    reason="attrition", project_id=world["project"].id, note="all used")
+    db.flush()
+    with pytest.raises(HTTPException):
+        _undo(db, res["batch_id"], dry=True)
+    db.query(M.Adjustment).filter_by(note="all used").delete()
+    db.flush()
+    _undo(db, res["batch_id"])
+    db.expire_all()
+    assert db.get(M.Unit, tw.id).status == "active"
+    assert not db.query(M.Click).filter(M.Click.step_kind == "salvage").count()

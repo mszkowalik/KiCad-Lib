@@ -95,12 +95,14 @@ function RefList({ value, options, onChange, placeholder }: {
 
 /** The parts table of a step or a recipe: bought parts by picker, prepared
  *  parts from the process's own recipes. */
-function InputsTable({ inputs, names, prepared, onChange, onPick }: {
+function InputsTable({ inputs, names, prepared, onChange, onPick, salvage = false }: {
   inputs: ProcessInput[];
   names: Record<string, string>;
   prepared: { id: number; name: string }[];
   onChange: (v: ProcessInput[], delay?: number) => void;
   onPick: () => void;
+  /** a step's table: each part says whether it can come out of a scrapped unit (decision 0115) */
+  salvage?: boolean;
 }) {
   return (
     <>
@@ -109,13 +111,21 @@ function InputsTable({ inputs, names, prepared, onChange, onPick }: {
         rowKey={inputKey}
         empty="Adds no parts."
         columns={[
-          { key: "part", label: "Part, per unit", width: 60,
+          { key: "part", label: "Part, per unit", width: salvage ? 45 : 60,
             get: (i) => (i.component_id ? names[String(i.component_id)] ?? `part ${i.component_id}` : `${i.mpn} (by MPN)`) },
           { key: "qty", label: "Qty", width: 25, interactive: false, get: (i) => i.qty,
             render: (i) => (
               <NumberInput className="row-input" value={i.qty} min={0}
                 onChange={(v) => onChange(inputs.map((x) => (inputKey(x) === inputKey(i) ? { ...x, qty: v } : x)), 600)} />
             ) },
+          ...(salvage ? [{ key: "salvage", label: "Salvageable", width: 15, interactive: false,
+            get: (i: ProcessInput) => (i.salvageable ? 1 : 0),
+            render: (i: ProcessInput) => (
+              <input type="checkbox" checked={!!i.salvageable}
+                title="The part comes out of a scrapped unit whole and can go back to stock"
+                onChange={(e) => onChange(inputs.map((x) => (inputKey(x) === inputKey(i)
+                  ? { ...x, salvageable: e.target.checked || undefined } : x)))} />
+            ) }] : []),
           { key: "rm", label: "", width: 15, interactive: false, get: () => "",
             render: (i) => (
               <button type="button" className="btn btn-sm"
@@ -356,7 +366,7 @@ export default function ProcessEditor({ draft, internalParts, deployments, onSav
                   <RefList value={s.needs_not ?? []} options={refOptions(s.key)} placeholder="add…"
                     onChange={(v) => patchStep(s.key, { needs_not: v })} />
                 </Field>
-                <InputsTable inputs={s.inputs ?? []} names={names} prepared={preparedParts}
+                <InputsTable salvage inputs={s.inputs ?? []} names={names} prepared={preparedParts}
                   onChange={(v, d) => patchStep(s.key, { inputs: v }, d)}
                   onPick={() => setPicking({ kind: "step", key: s.key })} />
               </>

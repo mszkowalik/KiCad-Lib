@@ -50,6 +50,15 @@ from . import process as P
 from .material_ledger import core as _ledger
 
 BASIS_STEP = "step"
+#: A click that gave a scrapped unit's parts back to stock (decision 0115).
+SALVAGE = "salvage"
+
+
+def salvaged_step(step_key: str) -> str:
+    """The step a salvage click took parts out of: its key is `salvage:<step>`."""
+    return step_key.split(":", 1)[1] if step_key.startswith(f"{SALVAGE}:") else ""
+
+
 EPS = 1e-6
 
 
@@ -102,14 +111,20 @@ def parse_stack(stack: str) -> tuple[int, str]:
 
 
 def done_steps(db: Session, twin_ids: list[int]) -> dict[int, set[str]]:
-    """Step keys each twin has taken part in — its history, from the links."""
+    """Step keys each twin has taken part in — its history, from the links.
+    A step whose parts were salvaged (decision 0115) is not done until the
+    twin takes it again."""
     out: dict[int, set[str]] = defaultdict(set)
     if not twin_ids:
         return out
-    for tid, key in (db.query(M.MaterialEventLot.lot_id, M.Click.step_key)
-                     .join(M.Click, M.Click.id == M.MaterialEventLot.event_id)
-                     .filter(M.MaterialEventLot.lot_id.in_(twin_ids)).all()):
-        out[tid].add(key)
+    for tid, key, kind in (db.query(M.MaterialEventLot.lot_id, M.Click.step_key, M.Click.step_kind)
+                           .join(M.Click, M.Click.id == M.MaterialEventLot.event_id)
+                           .filter(M.MaterialEventLot.lot_id.in_(twin_ids))
+                           .order_by(M.MaterialEventLot.id).all()):
+        if kind == SALVAGE:
+            out[tid].discard(salvaged_step(key))
+        else:
+            out[tid].add(key)
     return out
 
 
@@ -162,14 +177,23 @@ def finished_on(db: Session, twin_ids: list[int]) -> dict[int, str]:
 
 def since_reopen(db: Session, twin_ids: list[int]) -> dict[int, set[str]]:
     """For each twin reopened for rework: the step keys it did after its
-    latest reopen. A twin never reopened is absent (decision 0074)."""
+    latest reopen. A twin never reopened is absent (decision 0074).
+
+    A salvage (decision 0115) reopens ONE step: the step whose parts came out
+    is not done since, until the unit takes it again. A twin with a salvage
+    and no reopen answers everything it did, less the salvaged steps."""
     rows = (db.query(M.MaterialEventLot.lot_id, M.MaterialEventLot.id, M.Click.step_key, M.Click.step_kind)
             .join(M.Click, M.Click.id == M.MaterialEventLot.event_id)
             .filter(M.MaterialEventLot.lot_id.in_(twin_ids or [-1])).order_by(M.MaterialEventLot.id).all())
     last = {tid: lid for tid, lid, _k, kind in rows if kind == "reopen"}
-    out: dict[int, set[str]] = {tid: set() for tid in last}
-    for tid, lid, key, _kind in rows:
-        if tid in last and lid > last[tid]:
+    salvaged = {tid for tid, _l, _k, kind in rows if kind == SALVAGE}
+    out: dict[int, set[str]] = {tid: set() for tid in set(last) | salvaged}
+    for tid, lid, key, kind in rows:
+        if tid not in out or lid <= last.get(tid, 0):
+            continue
+        if kind == SALVAGE:
+            out[tid].discard(salvaged_step(key))
+        else:
             out[tid].add(key)
     return out
 
@@ -213,7 +237,7 @@ def _link_step_keys(db: Session, run: M.ProductionRun, sr: M.Click) -> None:
     """A position linked to this whole step pays for this click too (decision
     0074) — while it is still charged to this batch: a link counts only inside
     its batch."""
-    if not sr.units or sr.step_kind == "scrap" or sr.chosen == "found":
+    if not sr.units or sr.step_kind in ("scrap", SALVAGE) or sr.chosen == "found":
         return
     keyed = {lid for (lid,) in db.query(M.StepCost.line_id)
              .filter(M.StepCost.run_id == run.id, M.StepCost.step_key == sr.step_key).all()}
@@ -944,12 +968,19 @@ def board(db: Session, run: M.ProductionRun, *, pool: dict | None = None) -> lis
 
 def scrap(db: Session, run: M.ProductionRun, *, stack: str = "", qty: int = 0,
           device_ids: list[int] | None = None, codes: list[str] | None = None, chosen: str = "",
-          reason: str = "", actor: str = "", dry_run: bool = True) -> dict:
+          reason: str = "", actor: str = "", dry_run: bool = True,
+          salvage: list[dict] | None = None) -> dict:
     """Units that broke. Their price is carried by the other twins of their
-    origin batch (0059 §11), until that batch is closed."""
+    origin batch (0059 §11), until that batch is closed.
+
+    `salvage` gives parts that came out whole back to stock (decision 0115):
+    [{device_id or device, step, component_id or mpn, qty}]. The plan lists,
+    under `salvage_options`, what each named unit can give back."""
     v = crafted_version(db, run)
     if not (reason or "").strip():
         raise HTTPException(422, "say why these units are scrapped")
+    if salvage and stack:
+        raise HTTPException(422, "salvage names devices: scrap them by device, not from a stack")
     if stack:
         twins = _take_stack(db, run.project_id, stack, qty)
         if twins[0].run_id != run.id:
@@ -966,10 +997,21 @@ def scrap(db: Session, run: M.ProductionRun, *, stack: str = "", qty: int = 0,
     plan = {"dry_run": dry_run, "units": len(twins), "chosen": chosen,
             "disposed": len([d for d in devices if d.state]) - len(held),
             "refused": [{"unit": d.serial or d.mac, "why": [f"it is {d.state or 'unrecorded'}"]} for d in held]}
+    plan["salvage_options"] = salvage_options(db, twins) if not stack else []
     if dry_run:
+        if salvage:
+            sp = db.begin_nested()
+            try:
+                plan["salvaged"] = _salvage(db, twins, salvage, actor=actor, reason=reason)
+            finally:
+                sp.rollback()
+            plan["salvaged_usd"] = round(sum(x["qty"] * (x["unit_cost_usd"] or 0) for x in plan["salvaged"]), 4)
         return plan
     if held:
         raise HTTPException(409, {"error": "only a unit we hold can be scrapped — see the plan", "plan": plan})
+    if salvage:
+        plan["salvaged"] = _salvage(db, twins, salvage, actor=actor, reason=reason)
+        plan["salvaged_usd"] = round(sum(x["qty"] * (x["unit_cost_usd"] or 0) for x in plan["salvaged"]), 4)
     sr = _new_run(db, run, v, {"key": "scrap", "label": "Scrapped", "kind": "scrap"},
                   len(twins), chosen, "", actor, reason)
     _link(db, twins, sr)
@@ -1007,6 +1049,203 @@ def scrap_disposed(db: Session, device: M.DeviceUnit, *, reason: str = "", actor
     tw.status = "scrapped"
     tw.scrapped_at = utcnow()
     db.flush()
+
+
+# ================================================================== salvage
+
+def _salvage_sources(db: Session, tw: M.Unit) -> dict[str, dict]:
+    """The steps a twin may give parts back from (decision 0115), by step key:
+    the latest click of each step it has done since its latest reopen and not
+    salvaged since, with that click's process version and its draws. A step
+    lists the inputs its OWN version marks `salvageable`."""
+    since = since_reopen(db, [tw.id]).get(tw.id)
+    rows = (db.query(M.Click).join(M.MaterialEventLot, M.MaterialEventLot.event_id == M.Click.id)
+            .filter(M.MaterialEventLot.lot_id == tw.id).order_by(M.MaterialEventLot.id).all())
+    latest: dict[str, M.Click] = {}
+    for sr in rows:
+        if sr.step_kind in ("scrap", "reopen", SALVAGE, "finish", "receive", "assembly"):
+            continue
+        latest[sr.step_key] = sr
+    out: dict[str, dict] = {}
+    for key, sr in latest.items():
+        if since is not None and key not in since:
+            continue
+        v = db.get(M.ProcessVersion, sr.process_version_id) if sr.process_version_id else None
+        step = P.step_map(P._graph(v)).get(key) if v is not None else None
+        inputs = [inp for inp in (step or {}).get("inputs") or [] if inp.get("salvageable") is True]
+        if not inputs:
+            continue
+        draws = (db.query(M.Draw).filter(M.Draw.event_id == sr.id, M.Draw.voided_at.is_(None),
+                                         M.Draw.qty < 0).all())
+        out[key] = {"click": sr, "step": step, "inputs": inputs, "draws": draws}
+    return out
+
+
+def _input_parts(db: Session, project_id: int, inp: dict, draws: list[M.Draw]) -> list[M.Draw]:
+    """The draws of a click that stand for one input: the input's own part
+    and any approved alternate of it (decision 0108)."""
+    cid, mpn = P.input_ref(inp)
+    if not cid:
+        return [d for d in draws if not d.component_id and (d.mpn or "") == mpn]
+    from . import alternates as _alts
+
+    ok = {cid} | {a.alternate_id for a in _alts.approved_rows(db, cid, project_id)}
+    return [d for d in draws if d.component_id in ok]
+
+
+def salvage_options(db: Session, twins: list[M.Unit]) -> list[dict]:
+    """What each named twin can give back: per step, each salvageable input
+    with the parts its click drew for it and their prices."""
+    out = []
+    for tw in twins:
+        if tw.device_unit_id is None:
+            continue
+        d = db.get(M.DeviceUnit, tw.device_unit_id)
+        steps = []
+        for key, src in _salvage_sources(db, tw).items():
+            sr = src["click"]
+            ins = []
+            for inp in src["inputs"]:
+                parts = _input_parts(db, tw.project_id, inp, src["draws"])
+                names = P._part_names(db, {x.component_id for x in parts if x.component_id})
+                seen: dict[str, dict] = {}
+                for x in parts:
+                    k = f"c{x.component_id}" if x.component_id else f"m{x.mpn}"
+                    row = seen.setdefault(k, {"component_id": x.component_id, "mpn": x.mpn or "",
+                                              "name": ((names.get(x.component_id) or {}).get("name")
+                                                       if x.component_id else None) or x.mpn or k,
+                                              "drawn_per_unit": 0.0, "unit_cost_usd": x.unit_cost_usd})
+                    row["drawn_per_unit"] = round(row["drawn_per_unit"] + x.taken / (sr.units or 1), 6)
+                ins.append({"input": P.input_key(inp), "qty": float(inp.get("qty") or 0),
+                            "parts": list(seen.values())})
+            steps.append({"step": key, "label": src["step"].get("label") or key, "click_id": sr.id,
+                          "inputs": ins})
+        out.append({"device_id": d.id, "device": d.serial or d.mac, "steps": steps})
+    return out
+
+
+def _salvage(db: Session, twins: list[M.Unit], items: list[dict], *, actor: str, reason: str) -> list[dict]:
+    """Give parts of scrapped twins back to stock (decision 0115). Each item
+    names a device, a step, a part and a quantity. One salvage click per
+    device and step: a negative draw per part at the price its click drew it,
+    charged to the batch that paid for it, and for a prepared part bound back
+    to the lot it was drawn from. Returns what was given back."""
+    by_device = {tw.device_unit_id: tw for tw in twins if tw.device_unit_id}
+    plan: dict[tuple[int, str], list[tuple[dict, M.Draw, float]]] = defaultdict(list)
+    used: dict[tuple[int, str, str], float] = defaultdict(float)
+    sources: dict[int, dict] = {}
+    for it in items:
+        did = it.get("device_id")
+        if not did and it.get("device"):
+            dev = _device_of_code(db, str(it["device"]))
+            did = dev.id if dev else None
+        tw = by_device.get(did)
+        if tw is None:
+            raise HTTPException(422, f"salvage: {it.get('device') or did} is not a device scrapped here")
+        src = sources.setdefault(tw.id, _salvage_sources(db, tw)).get(it.get("step") or "")
+        if src is None:
+            raise HTTPException(409, f"salvage: step {it.get('step')!r} gives nothing back on this device — "
+                                     "not done since its latest reopen, salvaged already, or no salvageable part")
+        cid = int(it["component_id"]) if it.get("component_id") else None
+        mpn = (it.get("mpn") or "").strip()
+        qty = float(it.get("qty") or 0)
+        if qty <= 0:
+            raise HTTPException(422, "salvage: a quantity above zero")
+        hit = None
+        for inp in src["inputs"]:
+            for x in _input_parts(db, tw.project_id, inp, src["draws"]):
+                if (cid and x.component_id == cid) or (not cid and not x.component_id and (x.mpn or "") == mpn):
+                    hit = (inp, x)
+                    break
+            if hit:
+                break
+        if hit is None:
+            raise HTTPException(409, f"salvage: step {it.get('step')!r} drew no salvageable "
+                                     f"{cid or mpn!r} on this device")
+        inp, x = hit
+        ukey = (tw.id, src["click"].step_key, P.input_key(inp))
+        used[ukey] += qty
+        if used[ukey] > float(inp.get("qty") or 0) + 1e-9:
+            raise HTTPException(409, f"salvage: more than {inp.get('qty')} of {P.input_key(inp)} "
+                                     f"per unit from step {it.get('step')!r}")
+        plan[(tw.id, src["click"].step_key)].append((inp, x, qty))
+    out = []
+    twin_by_id = {tw.id: tw for tw in twins}
+    for (tid, key), rows in plan.items():
+        tw = twin_by_id[tid]
+        src = sources[tid][key]
+        orig = src["click"]
+        prun = db.get(M.ProductionRun, orig.run_id)
+        v = db.get(M.ProcessVersion, orig.process_version_id)
+        dev = db.get(M.DeviceUnit, tw.device_unit_id)
+        name = dev.serial or dev.mac
+        sc = _new_run(db, prun, v, {"key": f"{SALVAGE}:{key}",
+                                    "label": f"Salvaged from {src['step'].get('label') or key}",
+                                    "kind": SALVAGE},
+                      1, "list", "", actor, reason)
+        _link(db, [tw], sc)
+        for _inp, x, qty in rows:
+            note = f"salvaged from {name}, step click #{orig.id}"
+            c = _ledger.draw(db, event=sc, component_id=x.component_id, mpn=x.mpn or "", lcsc=x.lcsc or "",
+                             taken=-qty, unit_cost_usd=x.unit_cost_usd, basis=BASIS_STEP, at=sc.at,
+                             run_id=x.run_id, company_id=x.company_id, note=note, actor=actor)
+            lot = (db.query(M.MaterialMoveLot).filter(M.MaterialMoveLot.move_id == x.id,
+                                                      M.MaterialMoveLot.lot_id.isnot(None))
+                   .order_by(M.MaterialMoveLot.id.desc()).first())
+            if lot is not None:
+                _ledger.bind(db, c, qty=-qty, unit_cost_usd=lot.unit_cost_usd, lot_id=lot.lot_id,
+                             source="manual", note=note)
+            out.append({"device": name, "step": key, "component_id": x.component_id, "mpn": x.mpn or "",
+                        "qty": qty, "unit_cost_usd": x.unit_cost_usd,
+                        "lot": f"A{lot.lot_id}" if lot is not None else None, "click_id": sc.id})
+    db.flush()
+    return out
+
+
+def restore(db: Session, run: M.ProductionRun, *, device_ids: list[int] | None = None,
+            codes: list[str] | None = None, chosen: str = "", reason: str = "", actor: str = "",
+            dry_run: bool = True) -> dict:
+    """Scrapped units come back after a repair (decision 0115). The twin is
+    active again and leaves the scrap spread; a disposed device is repaired
+    back onto the shelf. Steps whose parts were salvaged wait to be done
+    again."""
+    v = crafted_version(db, run)
+    _refuse_closed(run)
+    if not (reason or "").strip():
+        raise HTTPException(422, "say why these units come back from scrap")
+    if chosen not in ("scanned", "list"):
+        raise HTTPException(422, "say how the devices were chosen: scanned or list")
+    devices = _resolve_devices(db, run, device_ids, codes)
+    twins, refused = [], []
+    for d in devices:
+        tw = db.query(M.Unit).filter_by(device_unit_id=d.id).first()
+        why = ("it has no twin" if tw is None else
+               "it is in another batch" if tw.run_id != run.id else
+               f"it is {tw.status}, not scrapped" if tw.status != "scrapped" else
+               f"it is {d.state}, not disposed of" if d.state not in ("disposed", "") else None)
+        if why:
+            refused.append({"unit": d.serial or d.mac, "why": [why]})
+        else:
+            twins.append((tw, d))
+    plan = {"dry_run": dry_run, "units": len(twins), "chosen": chosen, "refused": refused}
+    if dry_run:
+        return plan
+    if refused:
+        raise HTTPException(409, {"error": "these units cannot come back — see the plan", "plan": plan})
+    sr = _new_run(db, run, v, {"key": "restore", "label": "Restored from scrap", "kind": "restore"},
+                  len(twins), chosen, "", actor, reason)
+    _link(db, [tw for tw, _d in twins], sr)
+    from .orders import record_event
+
+    for tw, d in twins:
+        tw.status = "active"
+        tw.scrapped_at = None
+        if d.state == "disposed":
+            record_event(db, d, "repaired", actor=actor, reason=reason,
+                         note=f"restored from scrap on the batch screen, click #{sr.id}")
+    db.flush()
+    plan["step_run_id"] = sr.id
+    return plan
 
 
 def reopen(db: Session, run: M.ProductionRun, *, device_ids: list[int] | None = None,
@@ -1183,11 +1422,11 @@ def repin(db: Session, run: M.ProductionRun, version_id: int, *, dry_run: bool =
     done = done_steps(db, [tw.id for tw in twins])
     missing: dict[str, int] = defaultdict(int)
     for tw in twins:
-        for k in (done[tw.id] | done_of_key(tw.stack_key)) - {"scrap", "reopen"}:
-            if k not in smap:
+        for k in (done[tw.id] | done_of_key(tw.stack_key)) - {"scrap", "reopen", "restore"}:
+            if k not in smap and not salvaged_step(k):
                 missing[k] += 1
     for (k,) in (db.query(M.Click.step_key).filter(M.Click.run_id == run.id,
-                                                      M.Click.step_kind.notin_(("scrap", "reopen")))
+                                                      M.Click.step_kind.notin_(("scrap", "reopen", "restore", SALVAGE)))
                  .distinct().all()):
         if k not in smap and k not in missing:
             missing[k] = 0   # a click of the batch, its assembly first among them
@@ -1585,7 +1824,7 @@ def link_costs(db: Session, run: M.ProductionRun, *, step_run_ids: list[int] | N
         # (programming is one click per device).
         for sr in (db.query(M.Click).filter(M.Click.run_id == run.id,
                                               M.Click.step_key.in_(step_keys or []),
-                                              M.Click.step_kind != "scrap", M.Click.chosen != "found",
+                                              M.Click.step_kind.notin_(("scrap", SALVAGE)), M.Click.chosen != "found",
                                               M.Click.units > 0).all()
                    if step_keys else []):
             clicks.append(sr)
@@ -1593,7 +1832,7 @@ def link_costs(db: Session, run: M.ProductionRun, *, step_run_ids: list[int] | N
             sr = db.get(M.Click, int(cid))
             if sr is None or sr.run_id != run.id:
                 raise HTTPException(404, f"no step click {cid} in this batch")
-            if not sr.units or sr.step_kind == "scrap" or sr.chosen == "found":
+            if not sr.units or sr.step_kind in ("scrap", SALVAGE) or sr.chosen == "found":
                 raise HTTPException(409, f"step click {cid} cannot carry a cost: it has no units, is a "
                                          "scrap, or records units entered at zero")
             clicks.append(sr)

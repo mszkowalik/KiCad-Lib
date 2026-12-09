@@ -183,6 +183,17 @@ serials (0059, Consequences).
   did not until 2026-11-07, and said "'Finished' is already done" for a
   reopened unit. `device_units` and `device_events` are journalled,
   so the undo of a scrap gives the device back.
+- **A scrap can give parts back, and a scrapped unit can come back**
+  ([0115](../decisions/0115-a-scrapped-unit-gives-back-the-parts-taken-out-of-it.md)).
+  A step input marked `salvageable` in the process can come out of a
+  scrapped named unit: `scrap(salvage=[…])` writes one `salvage` click per
+  device and step (`step_key` `salvage:<step>`), with a NEGATIVE draw per
+  part at the price the step drew it, and a prepared part bound back to its
+  lot. The part leaves the twin's own parts and the scrap loss. A salvage
+  takes its step out of `done_steps` and `since_reopen`, so the unit must
+  take it again. `twins.restore` sets a scrapped unit active again and a
+  disposed device `repaired`. A draw can therefore be negative: never assume
+  `taken > 0`.
 
 ## The assembly step
 

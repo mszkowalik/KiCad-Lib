@@ -8837,6 +8837,8 @@ export interface ProcessInput {
   component_id?: number | null;
   mpn?: string;
   qty: number;
+  /** decision 0115: the part can come out of a scrapped unit whole and go back to stock */
+  salvageable?: boolean;
 }
 
 export function inputKey(i: ProcessInput): string {
@@ -9844,10 +9846,49 @@ export function craftStep(runId: number, body: CraftSelection & {
   return request(`/api/runs/${runId}/craft/step`, jsonBody("POST", body));
 }
 
+/** One part a scrapped device gives back to stock (decision 0115). */
+export interface SalvageItem {
+  device_id: number;
+  step: string;
+  component_id?: number | null;
+  mpn?: string;
+  qty: number;
+}
+
+/** What one named device can give back: per step, each salvageable input and
+ *  the parts its click drew for it. */
+export interface SalvageOption {
+  device_id: number;
+  device: string;
+  steps: {
+    step: string; label: string; click_id: number;
+    inputs: {
+      input: string; qty: number;
+      parts: { component_id: number | null; mpn: string; name: string; drawn_per_unit: number;
+        unit_cost_usd: number | null }[];
+    }[];
+  }[];
+}
+
+export interface ScrapPlan {
+  units: number; chosen: string; disposed: number; refused: { unit: string; why: string[] }[];
+  salvage_options: SalvageOption[];
+  salvaged?: { device: string; step: string; component_id: number | null; mpn: string; qty: number;
+    unit_cost_usd: number | null; lot: string | null }[];
+  salvaged_usd?: number;
+}
+
 export function craftScrap(runId: number, body: CraftSelection & {
-  reason: string; dry_run: boolean;
-}): Promise<{ units: number; chosen: string; disposed: number; refused: { unit: string; why: string[] }[] }> {
+  reason: string; dry_run: boolean; salvage?: SalvageItem[];
+}): Promise<ScrapPlan> {
   return request(`/api/runs/${runId}/craft/scrap`, jsonBody("POST", body));
+}
+
+/** Scrapped units back into work after a repair (decision 0115). */
+export function craftRestore(runId: number, body: {
+  device_ids: number[]; chosen: "scanned" | "list"; reason: string; dry_run: boolean;
+}): Promise<{ units: number; refused: { unit: string; why: string[] }[] }> {
+  return request(`/api/runs/${runId}/craft/restore`, jsonBody("POST", body));
 }
 
 /** Finished units back into work (decision 0074); they need a new finish. */

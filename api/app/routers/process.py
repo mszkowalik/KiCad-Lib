@@ -480,8 +480,19 @@ def craft_check_codes(run_id: int, body: CheckCodesIn, db: Session = Depends(get
     return twins_svc.check_codes(db, _run(db, run_id), body.codes)
 
 
+class SalvageItem(BaseModel):
+    """One part that came out of a scrapped device whole (decision 0115)."""
+    device_id: int | None = None
+    device: str = ""
+    step: str
+    component_id: int | None = None
+    mpn: str = ""
+    qty: float = Field(gt=0)
+
+
 class ScrapIn(Selection):
     reason: str = Field(default="", max_length=500)
+    salvage: list[SalvageItem] | None = Field(default=None, max_length=500)
     dry_run: bool = True
 
 
@@ -490,8 +501,10 @@ def craft_scrap(run_id: int, body: ScrapIn, db: Session = Depends(get_db)):
     r = _run(db, run_id)
     return _click(db, r, body.dry_run, "craft.scrap", lambda: twins_svc.scrap(
         db, r, stack=body.stack, qty=body.qty, device_ids=body.device_ids, codes=body.codes,
-        chosen=body.chosen, reason=body.reason, actor=acting_name(), dry_run=body.dry_run),
-        lambda res: {"units": res["units"], "reason": body.reason})
+        chosen=body.chosen, reason=body.reason, actor=acting_name(), dry_run=body.dry_run,
+        salvage=[x.model_dump() for x in body.salvage] if body.salvage else None),
+        lambda res: {"units": res["units"], "reason": body.reason,
+                     "salvaged": res.get("salvaged") or []})
 
 
 class ReopenIn(BaseModel):
@@ -508,6 +521,17 @@ def craft_reopen(run_id: int, body: ReopenIn, db: Session = Depends(get_db)):
     ship again only after a new finish."""
     r = _run(db, run_id)
     return _click(db, r, body.dry_run, "craft.reopen", lambda: twins_svc.reopen(
+        db, r, device_ids=body.device_ids, codes=body.codes, chosen=body.chosen, reason=body.reason,
+        actor=acting_name(), dry_run=body.dry_run),
+        lambda res: {"units": res["units"], "reason": body.reason})
+
+
+@router.post("/runs/{run_id}/craft/restore")
+def craft_restore(run_id: int, body: ReopenIn, db: Session = Depends(get_db)):
+    """Scrapped units back into work after a repair, with the reason
+    (decision 0115). Steps whose parts were salvaged must be done again."""
+    r = _run(db, run_id)
+    return _click(db, r, body.dry_run, "craft.restore", lambda: twins_svc.restore(
         db, r, device_ids=body.device_ids, codes=body.codes, chosen=body.chosen, reason=body.reason,
         actor=acting_name(), dry_run=body.dry_run),
         lambda res: {"units": res["units"], "reason": body.reason})

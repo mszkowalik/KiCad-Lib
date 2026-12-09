@@ -141,6 +141,9 @@ export default function RunDevices({ run, craft, group, onModal }: {
         <button type="button" className="btn btn-sm" disabled={!ids.length}
           title="Finished units back into work: a new label, a new enclosure, a return"
           onClick={() => onModal({ kind: "reopen" })}>Reopen…</button>
+        <button type="button" className="btn btn-sm" disabled={!ids.length}
+          title="Scrapped units back into work after a repair"
+          onClick={() => onModal({ kind: "restore" })}>Restore…</button>
         <button type="button" className="btn btn-sm" disabled={ids.length !== 1}
           title="The bench named this device from the wrong pile"
           onClick={() => onModal({ kind: "swap" })}>Swap twin…</button>

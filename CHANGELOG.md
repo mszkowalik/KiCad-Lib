@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-09 (salvage from a scrapped unit)
+
+- **A scrap can give parts that came out whole back to stock** (decision 0115). Mark a step input
+  "Salvageable" in the process editor (a new process version). The scrap dialog then lists, after
+  Preview, the salvageable parts each device drew. Tick the ones that came out. They go back at the
+  price their step drew them, a prepared part to the lot it came from, and they leave the device's price
+  and the batch's scrap loss. `batch_units(action="scrap")` takes `salvage` as a JSON list.
+- **A scrapped device can come back after a repair**: "Restore…" on the batch's device list, or
+  `batch_units(action="restore")`. Steps whose parts were salvaged must be done again.
+- **The process board counts an approved alternate's stock** toward what a step can do, and lists it
+  under the input.
+
 ## 2026-12-09 (an alternate in a production step)
 
 - **A production step may draw an approved alternate of its input** (feedback #2). The input's own
