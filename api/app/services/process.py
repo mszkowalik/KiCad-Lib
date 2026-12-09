@@ -1031,6 +1031,24 @@ def input_stock(db: Session, graph: dict, company_id: int | None, *, pool: dict 
     return out
 
 
+def bought_on_hand(db: Session, component_ids: set[int], company_id: int | None, *,
+                   pool: dict | None = None) -> dict[int, float]:
+    """What is on hand today of bought parts, by component id, found as
+    `input_stock` finds an input. For the alternates a step may draw."""
+    if not component_ids:
+        return {}
+    if pool is None:
+        pool = run_actuals.pool_state(db, as_of=_today(), company_id=company_id)
+    entries = [(set(run_actuals._identity_keys(p.get("component_id"), p.get("mpn") or "", p.get("lcsc") or "")), p)
+               for p in pool.values()]
+    out = {}
+    for cid in component_ids:
+        want = set(run_actuals._identity_keys(cid, "", ""))
+        hit = next((p for keys, p in entries if keys & want), None)
+        out[cid] = round(max(float(hit.get("qty") or 0.0), 0.0), 6) if hit else 0.0
+    return out
+
+
 def deployments_for(db: Session, project_id: int) -> list[dict]:
     """The project's deployments a bench step may name (decision 0060)."""
     out = []

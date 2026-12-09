@@ -858,9 +858,16 @@ def board(db: Session, run: M.ProductionRun, *, pool: dict | None = None) -> lis
     received = received_counts(db, [run.id]).get(run.id, 0)
     unreceived = max((run.qty or 0) - received, 0)
     total = len(units) + unreceived
-    stock = P.input_stock(db, graph, run_actuals.run_scope(db, run), pool=pool)
+    scope = run_actuals.run_scope(db, run)
+    if pool is None:
+        pool = run_actuals.pool_state(db, as_of=_today(), company_id=scope)
+    stock = P.input_stock(db, graph, scope, pool=pool)
     names = P._part_names(db, {c for s in graph["steps"] for c, _m in map(P.input_ref, s.get("inputs") or []) if c})
     deployments = {d["id"]: d for d in P.deployments_for(db, run.project_id)}
+    # The approved alternates of each bought input, with their stock: a step
+    # may draw them (feedback #2), so they count toward what can go.
+    alts = _input_alternates(db, run, graph)
+    alt_stock = P.bought_on_hand(db, {a["component_id"] for rs in alts.values() for a in rs}, scope, pool=pool)
     groups = P.groups_of(graph)
     route = [k for k in graph["route"]]
     smap = P.step_map(graph)
@@ -903,8 +910,13 @@ def board(db: Session, run: M.ProductionRun, *, pool: dict | None = None) -> lis
         for inp in step.get("inputs") or []:
             per_unit = float(inp.get("qty") or 0)
             on_hand = stock.get(P.input_key(inp), 0.0)
+            cid, _m = P.input_ref(inp)
+            stand_in = [{**a, "on_hand": alt_stock.get(a["component_id"], 0.0)}
+                        for a in alts.get(str(cid), [])] if cid else []
+            usable = on_hand + sum(a["on_hand"] for a in stand_in)
             inputs.append({"key": P.input_key(inp), "name": P.input_label(inp, names), "per_unit": per_unit,
-                           "on_hand": on_hand, "covers": int(on_hand // per_unit) if per_unit > 0 else None})
+                           "on_hand": on_hand, "covers": int(usable // per_unit) if per_unit > 0 else None,
+                           "alternates": stand_in})
         covers = [i["covers"] for i in inputs if i["covers"] is not None]
         cover = min(covers) if covers else None
         can_go = waiting if cover is None else min(waiting, cover)

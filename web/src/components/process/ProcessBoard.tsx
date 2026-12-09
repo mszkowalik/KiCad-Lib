@@ -59,11 +59,20 @@ export function liveFields(steps: BoardStep[]): BoardField[] {
     state: s.state,
     needsText: s.needs.map(label).join(", "),
     unit: { done: s.done, total: s.total, waiting: s.waiting, canGo: s.can_go },
-    stock: s.inputs.map((i) => ({
-      name: i.name,
-      line: <b>{Math.floor(i.on_hand).toLocaleString()}</b>,
-      tone: stockTone(i.covers, s.still_to_do),
-    })),
+    // An input, then each approved alternate a step may draw in its place
+    // (feedback #2). The input's tone counts the alternates' stock too.
+    stock: s.inputs.flatMap((i) => [
+      {
+        name: i.name,
+        line: <b>{Math.floor(i.on_hand).toLocaleString()}</b>,
+        tone: stockTone(i.covers, s.still_to_do),
+      },
+      ...(i.alternates ?? []).map((a) => ({
+        name: `↳ ${a.name} (${a.kind === "manual" ? "manual alternate" : "drop-in"})`,
+        line: <b>{Math.floor(a.on_hand).toLocaleString()}</b>,
+        tone: (a.on_hand > 0 ? (a.kind === "manual" ? "warn" : "ok") : "err") as ChipTone,
+      })),
+    ]),
     procedure: s.procedure
       ? <>{s.procedure.name}{s.procedure.version_no ? ` v${s.procedure.version_no}` : " (nothing published)"}</>
       : undefined,

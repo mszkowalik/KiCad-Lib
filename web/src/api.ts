@@ -9472,8 +9472,10 @@ export interface BoardInput {
   name: string;
   per_unit: number;
   on_hand: number;
-  /** how many units the stock covers */
+  /** how many units the stock covers, its approved alternates' stock included */
   covers: number | null;
+  /** approved alternates a step may draw in its place (feedback #2), with their stock */
+  alternates?: (StepInputAlternate & { on_hand: number })[];
 }
 
 /** One field of the process board, computed by `twins.board`. */

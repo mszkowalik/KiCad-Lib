@@ -2757,3 +2757,14 @@ def test_an_undated_adjustment_counts_for_a_step_as_the_stock_view_counts_it(db,
     core.adjustment(db, component_id=sticker.id, qty=5, unit_cost_usd=0.2, at="",
                     reason="found", project_id=world["project"].id)
     assert not ra.check_shortages(db, cand)
+
+
+def test_the_board_counts_an_alternate_stock_toward_what_can_go(db, world):
+    sticker, alt, A = _short_stickers(db, world)
+    A.add(db, sticker.id, alt.id, kind="manual", note="trim by hand")
+    _enclosed(db, world)
+    field = next(s for s in T.board(db, world["b1"]) if s["key"] == "sticker")
+    inp = field["inputs"][0]
+    assert inp["on_hand"] == 5
+    assert [(a["component_id"], a["kind"], a["on_hand"]) for a in inp["alternates"]] == [(alt.id, "manual", 50)]
+    assert inp["covers"] == 55 and field["can_go"] == 10
