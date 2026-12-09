@@ -1056,9 +1056,16 @@ def scrap_disposed(db: Session, device: M.DeviceUnit, *, reason: str = "", actor
 def _salvage_sources(db: Session, tw: M.Unit) -> dict[str, dict]:
     """The steps a twin may give parts back from (decision 0115), by step key:
     the latest click of each step it has done since its latest reopen and not
-    salvaged since, with that click's process version and its draws. A step
-    lists the inputs its OWN version marks `salvageable`."""
+    salvaged since, with its draws. The `salvageable` flag comes from the
+    version the batch is on now (decision 0116), so a flag added later and a
+    batch moved onto it cover the units already built. A step that version
+    does not have reads the flag from its click's own version. Either way an
+    input counts only when the click's own version has it on that step: what
+    the click drew for is what can come back."""
     since = since_reopen(db, [tw.id]).get(tw.id)
+    run = db.get(M.ProductionRun, tw.run_id) if tw.run_id else None
+    now_v = db.get(M.ProcessVersion, run.process_version_id) if run is not None and run.process_version_id else None
+    now_steps = P.step_map(P._graph(now_v)) if now_v is not None else {}
     rows = (db.query(M.Click).join(M.MaterialEventLot, M.MaterialEventLot.event_id == M.Click.id)
             .filter(M.MaterialEventLot.lot_id == tw.id).order_by(M.MaterialEventLot.id).all())
     latest: dict[str, M.Click] = {}
@@ -1072,7 +1079,11 @@ def _salvage_sources(db: Session, tw: M.Unit) -> dict[str, dict]:
             continue
         v = db.get(M.ProcessVersion, sr.process_version_id) if sr.process_version_id else None
         step = P.step_map(P._graph(v)).get(key) if v is not None else None
-        inputs = [inp for inp in (step or {}).get("inputs") or [] if inp.get("salvageable") is True]
+        if step is None:
+            continue
+        flags = now_steps.get(key) or step
+        marked = {P.input_ref(inp) for inp in flags.get("inputs") or [] if inp.get("salvageable") is True}
+        inputs = [inp for inp in step.get("inputs") or [] if P.input_ref(inp) in marked]
         if not inputs:
             continue
         draws = (db.query(M.Draw).filter(M.Draw.event_id == sr.id, M.Draw.voided_at.is_(None),

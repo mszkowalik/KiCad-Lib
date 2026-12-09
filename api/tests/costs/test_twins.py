@@ -2825,6 +2825,24 @@ def test_a_scrap_gives_salvaged_parts_back_to_stock_at_their_draw_price(db, worl
     assert sorted(c.step_key for c in salvage) == ["salvage:enclose", "salvage:sticker"]
 
 
+def test_the_flag_comes_from_the_version_the_batch_is_on_now(db, world):
+    """Decision 0116: a unit built before the flag existed can give the part
+    back once its batch is on a version that marks it, and a flag the current
+    version took away is gone."""
+    d, _tw = _crafted_device(db, world, 45)
+    T.apply_step(db, world["b1"], step_key="sticker", device_ids=[d.id], chosen="scanned", dry_run=False)
+    built_on = world["b1"].process_version_id
+    plan = T.scrap(db, world["b1"], device_ids=[d.id], chosen="list", reason="dead modem")
+    assert plan["salvage_options"][0]["steps"] == []
+    _salvageable(db, world)
+    plan = T.scrap(db, world["b1"], device_ids=[d.id], chosen="list", reason="dead modem")
+    assert {s["step"] for s in plan["salvage_options"][0]["steps"]} == {"enclose", "sticker"}
+    world["b1"].process_version_id = built_on
+    db.flush()
+    plan = T.scrap(db, world["b1"], device_ids=[d.id], chosen="list", reason="dead modem")
+    assert plan["salvage_options"][0]["steps"] == []
+
+
 def test_salvage_refuses_a_part_that_is_not_salvageable_or_too_many(db, world):
     d, _tw = _broken(db, world, 42)
     T.apply_step(db, world["b1"], step_key="leaflet", device_ids=[d.id], chosen="scanned", dry_run=False)

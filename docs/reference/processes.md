@@ -185,8 +185,10 @@ serials (0059, Consequences).
   so the undo of a scrap gives the device back.
 - **A scrap can give parts back, and a scrapped unit can come back**
   ([0115](../decisions/0115-a-scrapped-unit-gives-back-the-parts-taken-out-of-it.md)).
-  A step input marked `salvageable` in the process can come out of a
-  scrapped named unit: `scrap(salvage=[…])` writes one `salvage` click per
+  A step input marked `salvageable` in the version the batch is on now
+  ([0116](../decisions/0116-the-salvage-flag-comes-from-the-batchs-current-version.md);
+  the part must be an input of that step in the click's own version) can
+  come out of a scrapped named unit: `scrap(salvage=[…])` writes one `salvage` click per
   device and step (`step_key` `salvage:<step>`), with a NEGATIVE draw per
   part at the price the step drew it, and a prepared part bound back to its
   lot. The part leaves the twin's own parts and the scrap loss. A salvage

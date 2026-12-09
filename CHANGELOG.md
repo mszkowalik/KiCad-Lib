@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-09 (salvage flag from the batch's current version)
+
+- **A scrap offers the salvageable parts of units built before the flag existed** (decision 0116). The
+  flag now comes from the process version the batch is on now, not from the version each step was
+  clicked on. A part is offered only when the step's own click drew for it.
+
 ## 2026-12-09 (salvage from a scrapped unit)
 
 - **A scrap can give parts that came out whole back to stock** (decision 0115). Mark a step input
