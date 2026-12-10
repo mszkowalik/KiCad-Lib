@@ -1,23 +1,25 @@
 """The Select Similar window: Altium's Find Similar Objects grid as a panel.
 
-Tk, because KiCad's bundled Python ships Tcl/Tk 8.6 and the plugin then needs
-no GUI package from PyPI. The window floats; an IPC plugin runs in its own
-process and cannot dock into KiCad (decision 0096).
+The panel uses wxPython from KiCad's own Python. Tk 8.6.12, which KiCad 10.0.8
+bundles, gets no mouse clicks on macOS 27: its buttons never fire. The window
+floats. An IPC plugin runs in its own process and cannot dock into KiCad
+(decision 0096).
 """
 from __future__ import annotations
 
 import json
 import sys
-import tkinter as tk
-import tkinter.font as tkfont
 from pathlib import Path
-from tkinter import ttk
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
+
+import wx
+import wx.grid
 
 from similar_board import KiCadBusy, KiCadGone, Session, kiid_of
 from similar_engine import (ANY, DIFFERENT, MODES, SAME, Criterion, Obj,
                             criteria_from_templates, find_matches, fmt, summarize)
 
+TITLE = "Select Similar"
 POLL_MS = 700           # selection poll while following KiCad
 POLL_SLOW_MS = 2500     # ... while a large selection is up: each poll serializes it
 BIG_SELECTION = 300
@@ -30,10 +32,38 @@ OPTIONS = {             # Altium's defaults, plus the two this panel adds
     "follow_selection": True,
     "keep_on_top": True,
 }
+LABELS = (("zoom_matching", "Zoom Matching"), ("select_matching", "Select Matching"),
+          ("clear_existing", "Clear Existing"),
+          ("follow_selection", "Follow KiCad Selection"), ("keep_on_top", "Keep on Top"))
+COLOURS = {SAME: wx.Colour(0x1a, 0x6f, 0xd6), DIFFERENT: wx.Colour(0xd1, 0x45, 0x2b)}
+COL_ATTR, COL_VALUE, COL_MATCH = 0, 1, 2
+
+
+def activate_app() -> None:
+    """Make this process the active macOS app, so its window comes in front of KiCad.
+
+    A process that KiCad starts in the background stays inactive on macOS, and
+    its window opens behind the PCB editor. Never fatal.
+    """
+    if sys.platform != "darwin":
+        return
+    try:
+        import ctypes
+        import ctypes.util
+        objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc"))
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.sel_registerName.restype = ctypes.c_void_p
+        send = ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value
+        get = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(send)
+        act = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool)(send)
+        app = get(objc.objc_getClass(b"NSApplication"), objc.sel_registerName(b"sharedApplication"))
+        act(app, objc.sel_registerName(b"activateIgnoringOtherApps:"), True)
+    except Exception:
+        pass
 
 
 class Settings:
-    """Options and window geometry, kept between runs. Never fatal."""
+    """Options and window position, kept between runs. Never fatal."""
 
     def __init__(self, path: Optional[Path]):
         self.path = path
@@ -59,119 +89,135 @@ class Settings:
             pass
 
 
-class Panel:
-    def __init__(self, root: tk.Tk, session: Session, settings: Settings):
-        self.root = root
-        self.session = session
+class Panel(wx.Frame):
+    def __init__(self, session: Session, settings: Settings):
         self.settings = settings
+        on_top = settings.get("keep_on_top", True)
+        style = wx.DEFAULT_FRAME_STYLE | (wx.STAY_ON_TOP if on_top else 0)
+        super().__init__(None, title=TITLE, style=style)
+        self.session = session
         self.objects: List[Obj] = []          # the last board read, for the live count
         self.templates: List[Obj] = []
         self.template_kinds: set = set()
         self.criteria: List[Criterion] = []
-        self.rows: Dict[str, Criterion] = {}  # tree item id -> row
+        self.rows: Dict[int, Criterion] = {}  # grid row -> criterion; group rows are absent
         self.seen_selection: frozenset = frozenset()
         self.applied_selection: frozenset = frozenset()
         self.failed_polls = 0
-        self.editor: Optional[Tuple[ttk.Entry, Callable[[str], None]]] = None
+        self.discard_edit = False
 
-        self.vars = {k: tk.BooleanVar(value=settings.get(k, v)) for k, v in OPTIONS.items()}
         self._build()
-        self.vars["keep_on_top"].trace_add("write", lambda *_: self._apply_topmost())
-        self._apply_topmost()
-        self.root.protocol("WM_DELETE_WINDOW", self.close)
-        self.root.after(POLL_MS, self.poll)
+        frame = settings.get("frame", [])
+        if len(frame) == 4 and all(isinstance(v, int) for v in frame):
+            self.SetRect(wx.Rect(*frame))
+            if wx.Display.GetFromWindow(self) == wx.NOT_FOUND:
+                self.Centre()          # the saved place is on a screen that is gone
+        else:
+            self.SetSize(wx.Size(470, 660))
+            self.Centre()
+        self.Bind(wx.EVT_CLOSE, self.close)
+        self.poll_timer = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, self.poll, self.poll_timer)
+        self.poll_timer.StartOnce(POLL_MS)
 
     # --- layout -----------------------------------------------------------------
 
     def _build(self) -> None:
-        root = self.root
-        root.title("Select Similar")
-        root.minsize(360, 420)
-        root.geometry(self.settings.get("geometry", "470x660"))
+        p = wx.Panel(self)
+        outer = wx.BoxSizer(wx.VERTICAL)
 
-        self.bold = tkfont.nametofont("TkDefaultFont").copy()
-        self.bold.configure(weight="bold")
-        self.italic = tkfont.nametofont("TkDefaultFont").copy()
-        self.italic.configure(slant="italic")
+        head = wx.BoxSizer(wx.HORIZONTAL)
+        self.template_label = wx.StaticText(p, label="Select an object in KiCad",
+                                            style=wx.ST_ELLIPSIZE_END)
+        head.Add(self.template_label, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        b = wx.Button(p, label="Use Selection")
+        b.Bind(wx.EVT_BUTTON, lambda _e: self.load_selection())
+        head.Add(b, 0, wx.ALIGN_CENTER_VERTICAL)
+        outer.Add(head, 0, wx.EXPAND | wx.ALL, 8)
 
-        outer = ttk.Frame(root, padding=8)
-        outer.pack(fill="both", expand=True)
+        g = self.grid = wx.grid.Grid(p)
+        g.CreateGrid(0, 3)
+        g.SetRowLabelSize(0)
+        g.SetColLabelValue(COL_ATTR, "Attribute")
+        g.SetColLabelValue(COL_VALUE, "Value")
+        g.SetColLabelValue(COL_MATCH, "Match")
+        g.SetColSize(COL_ATTR, 170)
+        g.SetColSize(COL_MATCH, 80)
+        g.SetSelectionMode(wx.grid.Grid.SelectRows)
+        g.EnableGridLines(False)
+        g.EnableDragRowSize(False)
+        g.DisableDragColMove()
+        g.SetCellHighlightPenWidth(0)
+        g.SetCellHighlightROPenWidth(0)
+        g.SetDefaultCellAlignment(wx.ALIGN_LEFT, wx.ALIGN_CENTRE)
+        font = g.GetDefaultCellFont()
+        self.normal = font
+        self.bold = font.Bold()
+        self.italic = font.Italic()
+        g.Bind(wx.grid.EVT_GRID_CELL_LEFT_CLICK, self._on_click)
+        g.Bind(wx.grid.EVT_GRID_CELL_LEFT_DCLICK, self._on_double)
+        g.Bind(wx.grid.EVT_GRID_CELL_RIGHT_CLICK, self._on_menu)
+        g.Bind(wx.grid.EVT_GRID_CELL_CHANGING, self._on_changing)
+        g.Bind(wx.grid.EVT_GRID_CELL_CHANGED, self._on_changed)
+        g.Bind(wx.grid.EVT_GRID_EDITOR_HIDDEN, self._on_editor_hidden)
+        g.Bind(wx.EVT_KEY_DOWN, self._on_key)
+        g.Bind(wx.EVT_SIZE, self._fit_columns)
+        outer.Add(g, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
 
-        head = ttk.Frame(outer)
-        head.pack(fill="x")
-        self.template_label = ttk.Label(head, text="Select an object in KiCad", anchor="w")
-        self.template_label.pack(side="left", fill="x", expand=True)
-        ttk.Button(head, text="Use Selection", command=self.load_selection).pack(side="right")
+        opts = wx.FlexGridSizer(cols=2, vgap=2, hgap=12)
+        self.checks: Dict[str, wx.CheckBox] = {}
+        for key, text in LABELS:
+            cb = wx.CheckBox(p, label=text)
+            cb.SetValue(self.settings.get(key, OPTIONS[key]))
+            opts.Add(cb)
+            self.checks[key] = cb
+        self.checks["keep_on_top"].Bind(wx.EVT_CHECKBOX, self._apply_topmost)
+        outer.Add(opts, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 8)
 
-        grid = ttk.Frame(outer)
-        grid.pack(fill="both", expand=True, pady=(6, 6))
-        self.tree = ttk.Treeview(grid, columns=("value", "match"), show="tree headings",
-                                 selectmode="extended")
-        self.tree.heading("#0", text="Attribute")
-        self.tree.heading("value", text="Value")
-        self.tree.heading("match", text="Match")
-        self.tree.column("#0", width=200, stretch=False)
-        self.tree.column("value", width=170, stretch=True)
-        self.tree.column("match", width=80, stretch=False, anchor="center")
-        scroll = ttk.Scrollbar(grid, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
+        self.status = wx.StaticText(p, label="", style=wx.ST_ELLIPSIZE_END)
+        self.status.SetForegroundColour(wx.Colour(0x80, 0x80, 0x80))
+        outer.Add(self.status, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 8)
 
-        self.tree.tag_configure("group", font=self.bold)
-        self.tree.tag_configure(SAME, foreground="#1a6fd6")
-        self.tree.tag_configure(DIFFERENT, foreground="#d1452b")
-        self.tree.tag_configure("edited", font=self.italic)
+        buttons = wx.BoxSizer(wx.HORIZONTAL)
+        buttons.AddStretchSpacer()
+        for text, fn in (("Apply", lambda: self.apply()), ("OK", lambda: self.apply(close=True)),
+                         ("Cancel", lambda: self.close())):
+            b = wx.Button(p, label=text)
+            b.Bind(wx.EVT_BUTTON, lambda _e, fn=fn: fn())
+            buttons.Add(b, 0, wx.LEFT, 4)
+        outer.Add(buttons, 0, wx.EXPAND | wx.ALL, 8)
 
-        self.tree.bind("<Button-1>", self._on_click)
-        self.tree.bind("<Double-Button-1>", self._on_double)
-        # Button-2 is the right button on macOS Tk, Button-3 everywhere else
-        for seq in ("<Button-2>", "<Button-3>", "<Control-Button-1>"):
-            self.tree.bind(seq, self._on_menu)
-        for key, mode in (("s", SAME), ("a", ANY), ("d", DIFFERENT)):
-            self.tree.bind(f"<KeyPress-{key}>",
-                           lambda e, m=mode: self._set_mode(self._selected_rows(), m))
-        self.tree.bind("<Return>", lambda e: self._edit_selected())
+        p.SetSizer(outer)
+        frame_sizer = wx.BoxSizer(wx.VERTICAL)
+        frame_sizer.Add(p, 1, wx.EXPAND)
+        self.SetSizer(frame_sizer)
+        self.SetMinSize(wx.Size(360, 420))
+        self.Bind(wx.EVT_CHAR_HOOK, self._on_char_hook)
 
-        opts = ttk.Frame(outer)
-        opts.pack(fill="x")
-        labels = (("zoom_matching", "Zoom Matching"), ("select_matching", "Select Matching"),
-                  ("clear_existing", "Clear Existing"),
-                  ("follow_selection", "Follow KiCad Selection"), ("keep_on_top", "Keep on Top"))
-        for i, (key, text) in enumerate(labels):
-            ttk.Checkbutton(opts, text=text, variable=self.vars[key]).grid(
-                row=i // 2, column=i % 2, sticky="w", padx=(0, 12))
+    def _fit_columns(self, event) -> None:
+        """The Value column takes the width that the other two leave."""
+        event.Skip()
+        g = self.grid
+        width = g.GetClientSize().width - g.GetColSize(COL_ATTR) - g.GetColSize(COL_MATCH)
+        g.SetColSize(COL_VALUE, max(80, width))
 
-        self.status = ttk.Label(outer, text="", anchor="w", foreground="#808080")
-        self.status.pack(fill="x", pady=(6, 4))
+    def _apply_topmost(self, _event=None) -> None:
+        on_top = self.checks["keep_on_top"].GetValue()
+        style = self.GetWindowStyleFlag()
+        self.SetWindowStyleFlag(style | wx.STAY_ON_TOP if on_top else style & ~wx.STAY_ON_TOP)
 
-        buttons = ttk.Frame(outer)
-        buttons.pack(fill="x")
-        ttk.Button(buttons, text="Cancel", command=self.close).pack(side="right")
-        ttk.Button(buttons, text="OK", command=lambda: self.apply(close=True)).pack(
-            side="right", padx=4)
-        ttk.Button(buttons, text="Apply", command=self.apply).pack(side="right")
-
-        root.bind("<Escape>", lambda e: self.close())
-
-        self.menu = tk.Menu(root, tearoff=False)
-        for mode in MODES:
-            self.menu.add_command(label=mode,
-                                  command=lambda m=mode: self._set_mode(self._selected_rows(), m))
-        self.menu.add_separator()
-        self.menu.add_command(label="Reset Value", command=self._reset_values)
-        self.menu.add_command(label="Set All to Any", command=self._all_any)
-
-    def _apply_topmost(self) -> None:
-        self.root.attributes("-topmost", bool(self.vars["keep_on_top"].get()))
+    def option(self, key: str) -> bool:
+        return self.checks[key].GetValue()
 
     # --- template -------------------------------------------------------------
 
     def show(self) -> None:
-        """Bring the window forward (a second click on the toolbar button)."""
-        self.root.deiconify()
-        self.root.lift()
-        self.root.focus_force()
+        """Bring the window in front of KiCad (first start and a second click)."""
+        if self.IsIconized():
+            self.Iconize(False)
+        self.Show()
+        activate_app()
+        self.Raise()
 
     def load_selection(self, quiet: bool = False) -> None:
         """Take KiCad's current selection as the template."""
@@ -207,140 +253,197 @@ class Panel:
                 c.mode = old.get(c.key, c.mode)
         self.template_kinds = kinds
         if len(templates) == 1:
-            self.template_label.configure(text=f"Template: {templates[0].describe()}")
+            self.template_label.SetLabel(f"Template: {templates[0].describe()}")
         else:
-            self.template_label.configure(text=f"Template: {summarize(templates)}")
-        self._fill_tree()
+            self.template_label.SetLabel(f"Template: {summarize(templates)}")
+        self._fill_grid()
         self.update_preview()
 
-    def _fill_tree(self) -> None:
-        self.tree.delete(*self.tree.get_children())
+    def _fill_grid(self) -> None:
+        g = self.grid
+        g.ClearSelection()
+        if g.GetNumberRows():
+            g.DeleteRows(0, g.GetNumberRows())
         self.rows.clear()
-        groups: Dict[str, str] = {}
+        lines: List[object] = []
+        group = None
         for c in self.criteria:
-            group = c.attr.group
-            if group not in groups:
-                groups[group] = self.tree.insert("", "end", text=group, open=True,
-                                                 tags=("group",))
-            iid = self.tree.insert(groups[group], "end", text=c.attr.label)
-            self.rows[iid] = c
-            self._paint(iid)
+            if c.attr.group != group:
+                group = c.attr.group
+                lines.append(group)
+            lines.append(c)
+        g.AppendRows(len(lines))
+        for r, line in enumerate(lines):
+            for col in (COL_ATTR, COL_VALUE, COL_MATCH):
+                g.SetReadOnly(r, col)
+            if isinstance(line, str):
+                g.SetCellValue(r, COL_ATTR, line)
+                g.SetCellFont(r, COL_ATTR, self.bold)
+                g.SetCellSize(r, COL_ATTR, 1, 3)
+            else:
+                self.rows[r] = line
+                g.SetCellValue(r, COL_ATTR, "    " + line.attr.label)
+                g.SetCellAlignment(r, COL_MATCH, wx.ALIGN_CENTRE, wx.ALIGN_CENTRE)
+                self._paint(r)
 
-    def _paint(self, iid: str) -> None:
-        c = self.rows[iid]
-        tags = [c.mode] if c.mode != ANY else []
-        if c.pattern is not None:
-            tags.append("edited")
-        self.tree.item(iid, values=(c.display_value(), c.mode), tags=tags)
+    def _paint(self, r: int) -> None:
+        c = self.rows[r]
+        g = self.grid
+        g.SetCellValue(r, COL_VALUE, c.display_value())
+        g.SetCellValue(r, COL_MATCH, c.mode)
+        colour = COLOURS.get(c.mode, g.GetDefaultCellTextColour())
+        for col in (COL_ATTR, COL_VALUE, COL_MATCH):
+            g.SetCellTextColour(r, col, colour)
+        g.SetCellFont(r, COL_VALUE, self.italic if c.pattern is not None else self.normal)
+        g.RefreshBlock(r, COL_ATTR, r, COL_MATCH)
 
     # --- editing --------------------------------------------------------------
 
-    def _selected_rows(self) -> List[str]:
-        return [i for i in self.tree.selection() if i in self.rows]
+    def _selected_rows(self) -> List[int]:
+        g = self.grid
+        rows = set(g.GetSelectedRows())
+        for top, bottom in zip(g.GetSelectionBlockTopLeft(), g.GetSelectionBlockBottomRight()):
+            rows.update(range(top.GetRow(), bottom.GetRow() + 1))
+        if not rows and g.GetGridCursorRow() >= 0:
+            rows.add(g.GetGridCursorRow())
+        return sorted(r for r in rows if r in self.rows)
 
-    def _set_mode(self, iids: List[str], mode: str) -> None:
-        for iid in iids:
-            self.rows[iid].mode = mode
-            self._paint(iid)
+    def _select(self, r: int) -> None:
+        if r not in self._selected_rows():
+            self.grid.SetGridCursor(r, COL_ATTR)
+            self.grid.SelectRow(r)
+
+    def _set_mode(self, rows: List[int], mode: str) -> None:
+        for r in rows:
+            self.rows[r].mode = mode
+            self._paint(r)
         self.update_preview()
 
     def _reset_values(self) -> None:
-        for iid in self._selected_rows():
-            self.rows[iid].pattern = None
-            self._paint(iid)
+        for r in self._selected_rows():
+            self.rows[r].pattern = None
+            self._paint(r)
         self.update_preview()
 
     def _all_any(self) -> None:
         self._set_mode(list(self.rows), ANY)
 
-    def _cell(self, event) -> Tuple[Optional[str], str]:
-        iid = self.tree.identify_row(event.y)
-        return (iid if iid in self.rows else None), self.tree.identify_column(event.x)
-
-    def _on_click(self, event):
+    def _on_click(self, event) -> None:
         self._finish_edit()
-        iid, column = self._cell(event)
-        if iid is None or column != "#2":
-            return None
+        r = event.GetRow()
+        if r not in self.rows or event.GetCol() != COL_MATCH:
+            event.Skip()
+            return
         # A click on Match opens Altium's Any / Same / Different choice, for
         # every selected row when the click lands inside the selection.
-        if iid not in self.tree.selection():
-            self.tree.selection_set(iid)
-        x, y, _, h = self.tree.bbox(iid, "match")
-        menu = tk.Menu(self.root, tearoff=False)
-        current = tk.StringVar(value=self.rows[iid].mode)
+        self._select(r)
         rows = self._selected_rows()
+        menu = wx.Menu()
         for mode in MODES:
-            menu.add_radiobutton(label=mode, value=mode, variable=current,
-                                 command=lambda m=mode: self._set_mode(rows, m))
-        menu.tk_popup(self.tree.winfo_rootx() + x, self.tree.winfo_rooty() + y + h)
-        return "break"
+            item = menu.AppendRadioItem(wx.ID_ANY, mode)
+            item.Check(mode == self.rows[r].mode)
+            menu.Bind(wx.EVT_MENU, lambda _e, m=mode: self._set_mode(rows, m), item)
+        rect = self.grid.CellToRect(r, COL_MATCH)
+        x, y = self.grid.CalcScrolledPosition(rect.GetLeft(), rect.GetBottom())
+        at = self.grid.GetGridWindow().ClientToScreen(wx.Point(x, y))
+        self.PopupMenu(menu, self.ScreenToClient(at))
+        menu.Destroy()
 
-    def _on_double(self, event):
-        iid, column = self._cell(event)
-        if iid and column in ("#0", "#1"):
-            self._edit_value(iid)
-            return "break"
-        return None
+    def _on_double(self, event) -> None:
+        r = event.GetRow()
+        if r in self.rows and event.GetCol() in (COL_ATTR, COL_VALUE):
+            self._edit_value(r)
+        else:
+            event.Skip()
 
-    def _on_menu(self, event):
-        iid, _ = self._cell(event)
-        if iid and iid not in self.tree.selection():
-            self.tree.selection_set(iid)
-        if self._selected_rows():
-            self.menu.tk_popup(event.x_root, event.y_root)
-        return "break"
-
-    def _edit_selected(self) -> None:
-        rows = self._selected_rows()
-        if rows:
-            self._edit_value(rows[0])
-
-    def _edit_value(self, iid: str) -> None:
-        """Type a value or a pattern into the Value cell; * and ? are wildcards."""
-        self._finish_edit()
-        c = self.rows[iid]
-        self.tree.see(iid)
-        box = self.tree.bbox(iid, "value")
-        if not box:
+    def _on_menu(self, event) -> None:
+        r = event.GetRow()
+        if r in self.rows:
+            self._select(r)
+        if not self._selected_rows():
             return
+        menu = wx.Menu()
+        for mode in MODES:
+            item = menu.Append(wx.ID_ANY, mode)
+            menu.Bind(wx.EVT_MENU,
+                      lambda _e, m=mode: self._set_mode(self._selected_rows(), m), item)
+        menu.AppendSeparator()
+        for text, fn in (("Reset Value", self._reset_values), ("Set All to Any", self._all_any)):
+            item = menu.Append(wx.ID_ANY, text)
+            menu.Bind(wx.EVT_MENU, lambda _e, fn=fn: fn(), item)
+        self.PopupMenu(menu)
+        menu.Destroy()
 
-        def commit(text: str) -> None:
-            distinct = list(dict.fromkeys(c.template_values))
-            unchanged = len(distinct) == 1 and text == fmt(c.attr.vtype, distinct[0])
-            c.pattern = None if unchanged or text == "" else text
-            # Typing a value means "find this"; a row left at Any would ignore it.
-            if c.pattern is not None and c.mode == ANY:
-                c.mode = SAME
-            self._paint(iid)
-            self.update_preview()
+    def _on_key(self, event) -> None:
+        if self.grid.IsCellEditControlEnabled():
+            event.Skip()
+            return
+        code = event.GetKeyCode()
+        modes = {ord("S"): SAME, ord("A"): ANY, ord("D"): DIFFERENT}
+        if code in modes and not event.HasAnyModifiers():
+            self._set_mode(self._selected_rows(), modes[code])
+        elif code in (wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER):
+            rows = self._selected_rows()
+            if rows:
+                self._edit_value(rows[0])
+        else:
+            event.Skip()
 
-        entry = ttk.Entry(self.tree)
-        entry.insert(0, c.display_value())
-        entry.select_range(0, "end")
-        entry.bind("<Return>", lambda e: self._finish_edit())
-        entry.bind("<KP_Enter>", lambda e: self._finish_edit())
-        entry.bind("<FocusOut>", lambda e: self._finish_edit())
-        entry.bind("<Escape>", lambda e: (self._finish_edit(save=False), "break")[1])
-        x, y, w, h = box
-        entry.place(in_=self.tree, x=x, y=y, width=w, height=h)
-        entry.focus_set()
-        self.editor = (entry, commit)
+    def _on_char_hook(self, event) -> None:
+        """Escape cancels an open value edit, or else closes the panel."""
+        if event.GetKeyCode() != wx.WXK_ESCAPE:
+            event.Skip()
+        elif self.grid.IsCellEditControlEnabled():
+            self._finish_edit(save=False)
+        else:
+            self.close()
+
+    def _edit_value(self, r: int) -> None:
+        """Type a value or a pattern into the Value cell. * and ? are wildcards."""
+        self._finish_edit()
+        g = self.grid
+        g.MakeCellVisible(r, COL_VALUE)
+        g.SetGridCursor(r, COL_VALUE)
+        g.SetReadOnly(r, COL_VALUE, False)
+        g.EnableCellEditControl()
+
+    def _on_changing(self, event) -> None:
+        if self.discard_edit:
+            event.Veto()
+        else:
+            event.Skip()
+
+    def _on_changed(self, event) -> None:
+        r = event.GetRow()
+        c = self.rows.get(r)
+        if c is None:
+            return
+        text = self.grid.GetCellValue(r, COL_VALUE)
+        distinct = list(dict.fromkeys(c.template_values))
+        unchanged = len(distinct) == 1 and text == fmt(c.attr.vtype, distinct[0])
+        c.pattern = None if unchanged or text == "" else text
+        # Typing a value means "find this". A row left at Any would ignore it.
+        if c.pattern is not None and c.mode == ANY:
+            c.mode = SAME
+        wx.CallAfter(self._paint, r)
+        self.update_preview()
+
+    def _on_editor_hidden(self, event) -> None:
+        event.Skip()
+        r = event.GetRow()
+        if 0 <= r < self.grid.GetNumberRows():
+            self.grid.SetReadOnly(r, COL_VALUE)
 
     def _finish_edit(self, save: bool = True) -> None:
-        """Close the value editor, keeping what was typed unless `save` is False.
-        Re-entrant: destroying the entry fires its FocusOut, which lands here."""
-        if self.editor is None:
+        """Close the value editor, keeping what was typed unless `save` is False."""
+        g = self.grid
+        if not g.IsCellEditControlEnabled():
             return
-        entry, commit = self.editor
-        self.editor = None
+        self.discard_edit = not save
         try:
-            text = entry.get()
-        except tk.TclError:
-            text = None
-        entry.destroy()
-        if save and text is not None:
-            commit(text)
+            g.DisableCellEditControl()
+        finally:
+            self.discard_edit = False
 
     # --- matching ---------------------------------------------------------------
 
@@ -353,14 +456,14 @@ class Panel:
         if not self.criteria:
             self._status("No template. Select an object in KiCad first.")
             return
-        select_matching = self.vars["select_matching"].get()
+        select_matching = self.option("select_matching")
         try:
             self.objects = self.session.read()  # fresh: the board may have changed
             matches = find_matches(self.objects, self.criteria)
             self.session.apply([o.kiid for o in matches],
                                select_matching=select_matching,
-                               zoom_matching=self.vars["zoom_matching"].get(),
-                               clear_existing=self.vars["clear_existing"].get())
+                               zoom_matching=self.option("zoom_matching"),
+                               clear_existing=self.option("clear_existing"))
             self.applied_selection = frozenset(
                 filter(None, map(kiid_of, self.session.selection())))
         except KiCadBusy:
@@ -375,10 +478,10 @@ class Panel:
 
     # --- following KiCad's selection -------------------------------------------
 
-    def poll(self) -> None:
+    def poll(self, _event=None) -> None:
         delay = POLL_MS
-        if (self.vars["follow_selection"].get() and self.editor is None
-                and self.root.state() != "iconic"):
+        if (self.option("follow_selection") and not self.grid.IsCellEditControlEnabled()
+                and not self.IsIconized()):
             messages = None
             try:
                 messages = self.session.selection()
@@ -389,7 +492,7 @@ class Panel:
                 self.failed_polls += 1
                 if self.failed_polls >= GONE_LIMIT:
                     self._status(f"Lost KiCad: {e}")
-                    self.root.after(1500, self.close)
+                    wx.CallLater(1500, self.close)
                     return
             if messages is not None:
                 ids = frozenset(filter(None, map(kiid_of, messages)))
@@ -400,7 +503,7 @@ class Panel:
                 if ids and ids != self.seen_selection and ids != self.applied_selection:
                     self._follow(messages)
                 self.seen_selection = ids
-        self.root.after(delay, self.poll)
+        self.poll_timer.StartOnce(delay)
 
     def _follow(self, messages) -> None:
         try:
@@ -415,22 +518,22 @@ class Panel:
     # --- misc -----------------------------------------------------------------
 
     def _status(self, text: str) -> None:
-        self.status.configure(text=text)
+        self.status.SetLabel(text)
 
-    def close(self) -> None:
-        self.settings.save(geometry=self.root.geometry(),
-                           **{k: bool(v.get()) for k, v in self.vars.items()})
-        self.root.destroy()
+    def close(self, _event=None) -> None:
+        if not self:            # a second close, after Destroy
+            return
+        self.poll_timer.Stop()
+        r = self.GetRect()
+        self.settings.save(frame=[r.x, r.y, r.width, r.height],
+                           **{k: cb.GetValue() for k, cb in self.checks.items()})
+        self.Destroy()
 
 
 def report_error(title: str, message: str) -> None:
-    """A message box for errors before the panel exists."""
+    """A message box for errors before the panel exists. Needs a wx.App."""
     try:
-        root = tk.Tk()
-        root.withdraw()
-        root.attributes("-topmost", True)
-        from tkinter import messagebox
-        messagebox.showerror(title, message, parent=root)
-        root.destroy()
-    except tk.TclError:
+        activate_app()
+        wx.MessageBox(message, title, wx.OK | wx.ICON_ERROR | wx.STAY_ON_TOP)
+    except Exception:
         print(f"{title}: {message}", file=sys.stderr)

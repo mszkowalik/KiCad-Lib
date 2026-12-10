@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-10 (Select Similar 1.0.1)
+
+- **The Select Similar panel works on macOS 27.** The panel used Tk 8.6.12 from KiCad 10.0.8. On
+  macOS 27.0.1 that Tk gets no mouse clicks, so no button, option or grid cell reacted. The panel
+  now uses the wxPython that KiCad ships. A real click on each button, option, Match cell and menu
+  item worked on macOS 27.0.1 (2026-12-10). The groups in the grid no longer fold.
+- **The Select Similar panel opens in front of KiCad.** It makes itself the active app when it opens
+  and on a second click of the toolbar button.
+
 ## 2026-12-10 (label rolls by size)
 
 - **The label roll list shows label sizes, not DYMO numbers.** On the bench ("Change…") and in the

@@ -7,7 +7,6 @@ button acts like Altium's Shift+F: select an object, press the button.
 from __future__ import annotations
 
 import getpass
-import os
 import socket
 import sys
 import tempfile
@@ -33,8 +32,8 @@ def notify_running() -> bool:
 
 
 def listen(wanted: threading.Event) -> socket.socket:
-    """Accept "show" from later clicks. Only sets a flag: Tk is not thread-safe,
-    so the Tk loop reads the flag."""
+    """Accept "show" from later clicks. Only sets a flag: wx is not thread-safe,
+    so a timer in the wx loop reads the flag."""
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.bind(("127.0.0.1", 0))
     server.listen(4)
@@ -58,34 +57,16 @@ def listen(wanted: threading.Event) -> socket.socket:
     return server
 
 
-def point_tk_at_its_scripts() -> None:
-    """Make Tk start inside the venv KiCad builds for this plugin.
-
-    KiCad's bundled Python (macOS) looks for init.tcl under the python.org
-    install path, /Library/Frameworks/Python.framework, which does not exist,
-    and under the venv prefix, which has no Tcl scripts. Tk then dies with
-    "Can't find a usable init.tcl". The scripts ship in the base prefix."""
-    lib = Path(sys.base_prefix) / "lib"
-    for var, pattern, probe in (("TCL_LIBRARY", "tcl8.*", "init.tcl"),
-                                ("TK_LIBRARY", "tk8.*", "tk.tcl")):
-        if var in os.environ:
-            continue
-        for candidate in sorted(lib.glob(pattern), reverse=True):
-            if (candidate / probe).is_file():
-                os.environ[var] = str(candidate)
-                break
-
-
 def main() -> int:
     if notify_running():
         return 0
 
-    point_tk_at_its_scripts()
-    import tkinter as tk
+    import wx
     from kipy import KiCad
     from similar_board import KiCadGone, Session
     from similar_panel import Panel, Settings, report_error
 
+    app = wx.App(False)
     try:
         kicad = KiCad()
         session = Session(kicad)
@@ -102,25 +83,25 @@ def main() -> int:
     except Exception:
         settings_path = None
 
-    root = tk.Tk()
-    panel = Panel(root, session, Settings(settings_path))
+    panel = Panel(session, Settings(settings_path))
 
     wanted = threading.Event()
     server = listen(wanted)
 
-    def check_wanted() -> None:
+    def check_wanted(_event=None) -> None:
         if wanted.is_set():
             wanted.clear()
             panel.show()
             panel.load_selection()
-        root.after(250, check_wanted)
 
-    root.after(250, check_wanted)
-    root.after(50, panel.show)
-    root.after(100, panel.load_selection)
+    timer = wx.Timer(panel)
+    panel.Bind(wx.EVT_TIMER, check_wanted, timer)
+    timer.Start(250)
+    panel.show()
+    wx.CallAfter(panel.load_selection)
     port = server.getsockname()[1]
     try:
-        root.mainloop()
+        app.MainLoop()
     finally:
         server.close()
         try:
@@ -129,7 +110,6 @@ def main() -> int:
         except OSError:
             pass
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

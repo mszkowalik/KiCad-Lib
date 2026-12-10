@@ -46,3 +46,15 @@ these modules. `services/pcm.py` only zips the files.
   `InvokeAction`). On macOS, KiCad raises the new process with `osascript`
   after 250 ms. So the window comes forward when KiCad starts it, and stays
   behind when a shell starts it.
+- **The panel uses wxPython, never Tk.** KiCad 10.0.8 ships Tk 8.6.12. On
+  macOS 27.0.1 that Tk gets Enter events but no ButtonPress on a real click,
+  so no button, check box or grid cell of the Tk panel reacted (2026-12-10).
+  The plugin environment sees KiCad's own wxPython, because KiCad builds it
+  with `include-system-site-packages = true`. Check a panel change with a
+  real mouse click, not with a posted event. A click from a background
+  automation tool reaches Tk only as a ButtonPress on the root window, so it
+  proves nothing. To test the panel without KiCad, put stubs for
+  `similar_board` and `kipy` into `sys.modules` and run `select_similar.main()`
+  with KiCad's Python and with `TMPDIR` set to a scratch folder. Without
+  `TMPDIR`, the launcher finds the port file of a real panel and only brings
+  that panel forward.

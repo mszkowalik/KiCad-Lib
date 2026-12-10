@@ -73,7 +73,7 @@ PLUGIN_VERSION = "1.5.1"  # bump when the plugin source changes — PCM update d
 # download changes, and every installed copy stays on the old code. Shipping
 # plugin source without bumping this is a silent no-op — it happened twice.
 SIMILAR_ID = "com.sevensigma.select-similar"
-SIMILAR_VERSION = "1.0.0"  # the same manual rule as PLUGIN_VERSION, for Select Similar
+SIMILAR_VERSION = "1.0.1"  # the same manual rule as PLUGIN_VERSION, for Select Similar
 GLOSS_ID = "com.sevensigma.gloss"
 GLOSS_VERSION = "1.0.0"  # the same manual rule as PLUGIN_VERSION, for Gloss
 MODELS_INSTALL_DIR = MODELS_ID.replace(".", "_")

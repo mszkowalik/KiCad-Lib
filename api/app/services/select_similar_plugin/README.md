@@ -85,9 +85,11 @@ primitives (except pads).
 * **Zoom Matching uses a KiCad action name**, which KiCad states is not a
   stable API. If a KiCad release renames it, Zoom Matching does nothing and the
   selection still works.
-* **Verified on macOS with KiCad 10.0.5.** On Linux, KiCad uses the system
-  Python, which needs the `tkinter` package (for example `python3-tk`).
-  Windows is not tested.
+* **Verified on macOS with KiCad 10.0.5.** The wxPython panel was checked with
+  real mouse clicks on macOS 27.0.1 with the Python of KiCad 10.0.8. The panel
+  uses the wxPython of the Python that KiCad runs. On Linux, KiCad uses the
+  system Python, which then needs wxPython (for example `python3-wxgtk4.0`).
+  Linux and Windows are not tested.
 
 ## Development
 
