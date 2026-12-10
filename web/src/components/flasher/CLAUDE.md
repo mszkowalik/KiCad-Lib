@@ -313,7 +313,11 @@ text applied to another.
   step's `roll`. The station shows it in one line with "Change…", which sets a
   bench override (`mark.roll.override`, empty = the procedure's) and a printer
   when there is more than one. The roll list in the override comes from the
-  agent's PPD report. **An overridden roll also overrides the step's
+  agent's PPD report, drawn by `RollSelect` (the step editor uses it too): one
+  row per label SIZE to the whole mm, because the PPD lists one size under
+  several DYMO numbers and a roll on sale names its size, not a number. The
+  sizes a 12-character serial fits come first, narrowest to widest, the rest
+  below and disabled. The stored value stays the PPD key. **An overridden roll also overrides the step's
   `rotate`** (`rotateFor`), in the run's relay AND the typed label, or the
   57 × 32 mm roll refuses every serial — why, in
   [label-printing.md](../../../../docs/reference/label-printing.md#which-roll-and-why-the-bench-has-to-be-told).

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-10 (label rolls by size)
+
+- **The label roll list shows label sizes, not DYMO numbers.** On the bench ("Change…") and in the
+  `print_label` step editor, each row is one size, for example "25.4 × 54.1 mm · DYMO 11352, 30336 ·
+  Return Address Int". The sizes a 12-character serial fits come first, from the narrowest to the
+  widest, with "turned" where the label is printed across. The sizes it does not fit come last and
+  cannot be picked. The procedure's roll is marked. Saved rolls are unchanged.
+
 ## 2026-12-09 (Gloss in the Plugin and Content Manager)
 
 - **Gloss installs from the 7Sigma repository** (decision 0117). It is Altium's Gloss Selected for

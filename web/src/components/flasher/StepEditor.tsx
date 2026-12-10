@@ -33,6 +33,7 @@ import NumberInput from "../NumberInput";
 import SiInput from "../SiInput";
 import type { AgentRoll } from "../../flasher/benchAgent";
 import { rollFromName, type RollGeometry } from "../../flasher/label";
+import RollSelect from "./RollSelect";
 import LabelPreview from "./LabelPreview";
 import { fmtBytes, lbrnThumbnail } from "./common";
 import { localWhen } from "../../format";
@@ -886,17 +887,15 @@ function RollPicker(p: FieldEditorProps) {
       />
     );
   }
-  const listed = rolls.some((r) => r.size === value);
   return (
-    <select className="text mono" value={value} onChange={(e) => set(e.target.value)}>
-      <option value="">— the bench's default roll —</option>
-      {value && !listed ? <option value={value}>{value} (not on this printer)</option> : null}
-      {rolls.map((r) => (
-        <option key={r.size} value={r.size}>
-          {r.name || r.size} · {r.label_mm[0]} × {r.label_mm[1]} mm
-        </option>
-      ))}
-    </select>
+    <RollSelect
+      className="text"
+      rolls={rolls}
+      value={value}
+      onChange={set}
+      empty="— the bench's default roll —"
+      dots={Number(step.dots ?? 3)}
+    />
   );
 }
 

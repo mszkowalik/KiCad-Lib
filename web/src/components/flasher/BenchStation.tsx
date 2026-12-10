@@ -18,7 +18,8 @@ import {
   type AgentPrinter,
   type AgentRoll,
 } from "../../flasher/benchAgent";
-import { rotateFor } from "../../flasher/label";
+import { rollChoiceText, rollChoices, rotateFor } from "../../flasher/label";
+import RollSelect from "./RollSelect";
 import { RunClient, type BenchNotice, type RunSpec } from "../../flasher/runClient";
 import { playVerdict } from "../../flasher/sound";
 import {
@@ -737,12 +738,14 @@ export default function BenchStation(props: StationSlotProps) {
    *  label and a run's label must not disagree about what they are. */
   const labelStep = (markVersion?.steps ?? []).find(
     (x) => (x as { op?: string }).op === "print_label",
-  ) as { roll?: string } | undefined;
+  ) as { roll?: string; dots?: number } | undefined;
   /** The roll this bench prints on: its override, else the label step's. */
   const rollUsed = roll || String(labelStep?.roll ?? "") || FALLBACK_ROLL.size;
-  const rollName =
-    (props.rolls ?? []).find((r) => r.size === rollUsed)?.name
-    || (rollUsed === FALLBACK_ROLL.size ? FALLBACK_ROLL.label : rollUsed);
+  const rollChoice = rollChoices(props.rolls ?? [], Number(labelStep?.dots ?? 3), [rollUsed])
+    .find((c) => c.sizes.includes(rollUsed));
+  const rollName = rollChoice
+    ? rollChoiceText(rollChoice)
+    : (rollUsed === FALLBACK_ROLL.size ? FALLBACK_ROLL.label : rollUsed);
   const labelStepArgs = () => {
     const step = (markVersion?.steps ?? []).find(
       (x) => (x as { op?: string }).op === "print_label",
@@ -1359,25 +1362,31 @@ export default function BenchStation(props: StationSlotProps) {
                     ))}
                   </select>
                 ) : null}
-                <select
-                  className="bench-roll"
-                  value={roll}
-                  onChange={(e) => setRoll(e.target.value)}
-                  disabled={busy}
-                  title="The roll loaded in the printer. The printer cannot report it."
-                >
-                  <option value="">the procedure's roll</option>
-                  {/* What the AGENT says the printer's PPD knows, not a list
-                      kept here; the fallback is the roll this bench has
-                      always run. */}
-                  {(props.rolls?.length
-                    ? props.rolls.map((r) => ({ size: r.size, label: r.name || r.size }))
-                    : [FALLBACK_ROLL]).map((r) => (
-                    <option key={r.size} value={r.size}>
-                      {r.label}
-                    </option>
-                  ))}
-                </select>
+                {props.rolls?.length ? (
+                  <RollSelect
+                    className="bench-roll"
+                    rolls={props.rolls}
+                    value={roll}
+                    onChange={setRoll}
+                    empty="the procedure's roll"
+                    procedure={String(labelStep?.roll ?? "")}
+                    dots={Number(labelStep?.dots ?? 3)}
+                    disabled={busy}
+                    title="The roll loaded in the printer, by label size. The printer cannot report it."
+                  />
+                ) : (
+                  <select
+                    className="bench-roll"
+                    value={roll}
+                    onChange={(e) => setRoll(e.target.value)}
+                    disabled={busy}
+                    title="The roll loaded in the printer. The printer cannot report it."
+                  >
+                    <option value="">the procedure's roll</option>
+                    {/* The agent lists no rolls: only the roll this bench has always run. */}
+                    <option value={FALLBACK_ROLL.size}>{FALLBACK_ROLL.label}</option>
+                  </select>
+                )}
               </div>
             ) : null}
             {marked ? <div className="bench-did mono">engraved {marked}</div> : null}

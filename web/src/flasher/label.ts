@@ -150,3 +150,88 @@ export function layoutLabel(
     text: { x: x0 - QUIET * unit + width / 2, y: down - pad - textMm * 0.18, size: textMm },
   };
 }
+
+/** A roll as the bench agent reports it from the printer's PPD (`AgentRoll`). */
+export interface PpdRoll {
+  size: string;
+  name: string;
+  label_mm: [number, number];
+  printable_mm: [number, number];
+}
+
+/** One label SIZE in a roll list. The PPD lists one size under several DYMO
+ *  numbers (25.4 × 54.1 mm is 11352 and 30336), and a roll bought online is
+ *  described by its size, rarely by a DYMO number — so a list shows sizes. */
+export interface RollChoice {
+  /** the PPD key the list stores for this size: one the caller asked to keep
+   *  when it is in the group, else the PPD's first */
+  size: string;
+  /** every PPD key of this size */
+  sizes: string[];
+  label: [number, number];
+  printable: [number, number];
+  /** the DYMO numbers ("11352") and the PPD's words for the kind of label */
+  numbers: string[];
+  kinds: string[];
+  /** a 12-character serial fits, and whether the label is turned for it */
+  fits: boolean;
+  turned: boolean;
+  /** why a serial does not fit, in the agent's words */
+  problem: string | null;
+}
+
+/** Code 128 B gives every character 11 modules, so any 12 characters measure
+ *  the same as the longest serial the engine allows. */
+const LONGEST_SERIAL = "000000000000";
+
+/** The printer's rolls as label sizes, in the order an operator looks for
+ *  one: the sizes a 12-character serial fits first, then the rest, each part
+ *  from the narrowest label to the widest and the shortest to the longest.
+ *  A size is turned exactly as the bench turns it (`rotateFor`), and checked
+ *  on the printable area of the PPD key the list stores for it. */
+export function rollChoices(rolls: PpdRoll[], dots = 3, keep: string[] = []): RollChoice[] {
+  // One size to the whole millimetre: the PPD states 25.4 × 54 and 25.4 × 54.1
+  // under two numbers, and no roll on sale tells them apart.
+  const groups = new Map<string, { members: PpdRoll[]; numbers: string[]; kinds: string[] }>();
+  for (const r of rolls) {
+    const key = r.label_mm.map((v) => Math.round(v)).join("x");
+    const g = groups.get(key) ?? { members: [], numbers: [], kinds: [] };
+    groups.set(key, g);
+    g.members.push(r);
+    const m = /^(\d{5})\s+(.*)$/.exec(r.name.trim());
+    const num = m ? m[1] : "";
+    const kind = (m ? m[2] : r.name).trim();
+    if (num && !g.numbers.includes(num)) g.numbers.push(num);
+    // "1 in x 2-1/8 in" is the size again, in inches: not a kind of label.
+    if (kind && !/\bin\b/.test(kind) && !g.kinds.includes(kind)) g.kinds.push(kind);
+  }
+  const out: RollChoice[] = [];
+  for (const g of groups.values()) {
+    const r = g.members.find((x) => keep.includes(x.size)) ?? g.members[0];
+    const label = r.label_mm;
+    const turned = label[1] > label[0];
+    let problem: string | null;
+    try {
+      problem = layoutLabel(LONGEST_SERIAL, { size: r.size, name: r.name, label, printable: r.printable_mm },
+        dots, turned).problem;
+    } catch (e) {
+      problem = String(e instanceof Error ? e.message : e);
+    }
+    out.push({ size: r.size, sizes: g.members.map((x) => x.size), label, printable: r.printable_mm,
+      numbers: g.numbers, kinds: g.kinds, fits: problem === null, turned, problem });
+  }
+  const short = (c: RollChoice) => Math.min(...c.label);
+  const long = (c: RollChoice) => Math.max(...c.label);
+  return out.sort((a, b) =>
+    Number(b.fits) - Number(a.fits) || short(a) - short(b) || long(a) - long(b));
+}
+
+/** "25.4 × 54.1 mm · DYMO 11352, 30336 · Return Address Int" — the size first,
+ *  because that is how a roll is sold. */
+export function rollChoiceText(c: RollChoice): string {
+  const [a, b] = [Math.min(...c.label), Math.max(...c.label)];
+  const parts = [`${a} × ${b} mm`];
+  if (c.numbers.length) parts.push(`DYMO ${c.numbers.join(", ")}`);
+  if (c.kinds.length) parts.push(c.kinds.join(" / "));
+  return parts.join(" · ");
+}

@@ -100,6 +100,14 @@ station overrides it for that bench, from the rolls the agent reads out of the
 PPD (`GET /printers?printer=…`, all 61 of them). The `size` there is the PPD's
 own page-size key and what `lp -o PageSize=` takes.
 
+The list shows those 61 keys as 40 label SIZES (`rollChoices` in
+`web/src/flasher/label.ts`, counted on the 550's PPD on 2026-12-10). A roll on
+sale is described by its size and rarely by a DYMO number, and the PPD lists
+one size under several numbers: 25.4 × 54 mm is 11352 and 30336, 28 × 89 mm is
+30252, 30320 and 99010. Sizes that agree to the whole millimetre are one row.
+The sizes a 12-character serial fits come first, from the narrowest label to the
+widest. The 10 sizes it does not fit come last and cannot be picked.
+
 | PPD size | Roll | Label | Printable | At 300 dpi |
 |---|---|---|---|---|
 | `w72h154` | 11352 return address | 25.4 x 54.1 mm | 22.9 x 50.2 mm | 271 x 593 px |
