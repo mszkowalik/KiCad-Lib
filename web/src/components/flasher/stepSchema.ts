@@ -237,7 +237,7 @@ const RAW_OPS: OpSpec[] = [
       { key: "take_after", label: "Keep only what follows", kind: "text", placeholder: "_",
         hint: "Tasmota names a device <something>_<MAC>, and the MAC is what goes on the part" },
       { key: "roll", label: "Default roll", kind: "roll", placeholder: "w72h154",
-        hint: "the printer's own page size name — the bench can override it, because the roll is what is loaded on the day" },
+        hint: "the label size loaded in the printer, sizes a 12-character serial fits first — the bench can override it, because the roll is what is loaded on the day" },
       { key: "rotate", label: "Turn a quarter turn", kind: "bool",
         hint: "on = the barcode runs down the length. A 12-character serial needs 47.5 mm, which no narrow roll has across" },
       { key: "dots", label: "Module width (printer dots)", kind: "number", placeholder: "3",
