@@ -146,7 +146,9 @@ is `NNNN-title-with-dashes.md`, four digits, no gaps skipped on purpose.
 | [0114](0114-a-browser-sign-in-also-takes-the-home-ldap-password.md) | A browser sign-in also takes the home LDAP password, for an account an admin linked to a uid; the local password stays, the directory never makes accounts or roles | Access control, deployment |
 | [0115](0115-a-scrapped-unit-gives-back-the-parts-taken-out-of-it.md) | A scrapped unit gives back its `salvageable` parts to stock at their draw price, the return leaves its price and the scrap loss, and a repaired unit can come back from scrap | Backend, frontend, production, costs |
 | [0116](0116-the-salvage-flag-comes-from-the-batchs-current-version.md) | The `salvageable` flag comes from the version the batch is on now, the part from the click's own version; a step the current version lacks keeps its click's flag (supersedes item 8 of [0115](0115-a-scrapped-unit-gives-back-the-parts-taken-out-of-it.md)) | Backend, production, costs |
-| [0117](0117-the-platform-serves-gloss.md) | Serve Gloss (Altium's Gloss Selected for the PCB editor) as a fifth package of the personal PCM repository, built like Select Similar: the source is `services/gloss_plugin/`, `pcm.py` zips its top-level files, the package declares `runtime: ipc` and KiCad 10.0, its version is the manual `GLOSS_VERSION`, it carries no token, and its files enter the build tag without a `BUILDER_REV` bump | KiCad client, PCM, deployment |
+| [0118](0118-gloss-areas-keep-their-intent-in-the-board-file.md) | A Layout Workbench area is a rule area with no keepout flag, named `wb:<generator> <parameters>`; what it drew is the KiCad group `wb:<area UUID>`, created in a second commit; the defaults are a JSON text on `User.1` | KiCad client |
+| [0119](0119-the-platform-serves-the-layout-workbench-in-place-of-gloss.md) | Serve the Layout Workbench as the package `com.sevensigma.workbench` from `services/workbench_plugin/`, under the packaging rules of 0117, and stop offering Gloss | KiCad client, PCM, deployment |
+| [0120](0120-a-line-area-draws-a-controlled-impedance-net-class.md) | A `wb:line` area draws a controlled-impedance net class as zones from guides or around plain tracks, sets the net class width and clearance, and owns a marked block of the `.kicad_dru`; every area takes `enabled=no` | KiCad client |
 
 ## Proposed
 
@@ -159,3 +161,4 @@ is `NNNN-title-with-dashes.md`, four digits, no gaps skipped on purpose.
 |---|---|---|
 | [0026](0026-a-device-file-carries-its-kind-and-enters-by-upload.md) | A device file carries its kind, enters the pool by upload, and is never deleted while pinned | [0029](0029-a-release-is-a-file-set.md) |
 | [0073](0073-a-draw-takes-the-cost-of-the-lots-it-is-bound-to.md) | A draw is bound to the lots of the stock it takes from, oldest first, and carries their landed cost | [0105](0105-a-draw-takes-the-moving-average.md) |
+| [0117](0117-the-platform-serves-gloss.md) | Serve Gloss as a fifth package of the personal PCM repository, built like Select Similar | [0119](0119-the-platform-serves-the-layout-workbench-in-place-of-gloss.md) |

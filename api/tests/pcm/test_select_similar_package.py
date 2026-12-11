@@ -89,7 +89,7 @@ def test_an_index_from_before_the_package_still_renders(data_dir):
     meta = pcm.ensure_built()
     old = dict(meta["packages"])
     del old["similar"]
-    del old["gloss"]   # served from 2026-12-09, decision 0117
+    del old["workbench"]   # served from 2026-12-10, decision 0119
     identifiers = [p["identifier"] for p in pcm._packages_document(old)["packages"]]
     assert identifiers == [pcm.LIB_ID, pcm.MODELS_ID, pcm.PLUGIN_ID]
 

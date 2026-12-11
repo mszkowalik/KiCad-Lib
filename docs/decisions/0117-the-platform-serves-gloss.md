@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: "superseded by 0119-the-platform-serves-the-layout-workbench-in-place-of-gloss.md"
 date: 2026-12-09
 decision-makers: Mateusz Kowalik
 ---

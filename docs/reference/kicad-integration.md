@@ -14,10 +14,12 @@ Full reasoning in [docs/decisions/0006](../decisions/0006-sync-button-owns-libra
   editor. A sync records the two content packages in the PCM as current and
   pinned, so the PCM offers no library update and Update All skips them. The
   plugin cannot update itself, so its own PCM entry is left alone.
-- **The same repository offers two more plugins, Select Similar and Gloss**,
-  which the user installs only if they want them (decisions
+- **The same repository offers two more plugins, Select Similar and the Layout
+  Workbench**, which the user installs only if they want them (decisions
   [0100](../decisions/0100-the-platform-serves-select-similar.md) and
-  [0117](../decisions/0117-the-platform-serves-gloss.md)). The PCM updates
+  [0119](../decisions/0119-the-platform-serves-the-layout-workbench-in-place-of-gloss.md)).
+  The repository no longer offers Gloss. A user who has it uninstalls it and
+  installs the Layout Workbench, which holds the same Gloss tool. The PCM updates
   them like any plugin. The sync plugin never records or pins them: it writes
   PCM entries for `type == "library"` packages only.
 - **The synced library files are a WORKING COPY, and a sync overwrites them.**

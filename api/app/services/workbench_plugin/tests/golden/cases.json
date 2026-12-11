@@ -1,0 +1,21 @@
+[
+ {"case": "line_zones_round", "board": "v34_rf_guides.kicad_pcb", "area": "wb:line class=SC_50 bends=round",
+  "name": "wb:line class=SC_50 bends=round",
+  "nets": ["Net-(J12-In)", "Net-(U1-ANT)", "Net-(J11-In)", "Net-(U13B-ANT_MAIN)"]},
+ {"case": "line_zones_45", "board": "v34_rf_guides.kicad_pcb", "area": "wb:line class=SC_50 bends=round",
+  "name": "wb:line class=SC_50",
+  "nets": ["Net-(J12-In)", "Net-(U1-ANT)", "Net-(J11-In)", "Net-(U13B-ANT_MAIN)"]},
+ {"case": "line_zones_no_neck", "board": "v34_rf_guides.kicad_pcb", "area": "wb:line class=SC_50 bends=round",
+  "name": "wb:line class=SC_50 neck=off",
+  "nets": ["Net-(J12-In)", "Net-(U1-ANT)", "Net-(J11-In)", "Net-(U13B-ANT_MAIN)"]},
+ {"case": "line_zones_microstrip", "board": "v34_rf_guides.kicad_pcb", "area": "wb:line class=SC_50 bends=round",
+  "name": "wb:line class=SC_50 type=microstrip mask=closed cut=width fence=off",
+  "nets": ["Net-(J12-In)", "Net-(U1-ANT)", "Net-(J11-In)", "Net-(U13B-ANT_MAIN)"]},
+ {"case": "line_tracks", "board": "v34_rf_tracks.kicad_pcb", "box": [121, 46, 158, 65],
+  "name": "wb:line class=SC_50 copper=tracks",
+  "nets": ["Net-(J12-In)", "Net-(U1-ANT)", "Net-(J11-In)", "Net-(U13B-ANT_MAIN)"]},
+ {"case": "edge_rf", "board": "v34_rf_tracks.kicad_pcb", "area": "wb:edge", "clip": [121, 46, 158, 65],
+  "name": "wb:edge"},
+ {"case": "pour_rf", "board": "v34_rf_tracks.kicad_pcb", "box": [121, 46, 158, 65],
+  "name": "wb:pour layers=F.Cu"}
+]

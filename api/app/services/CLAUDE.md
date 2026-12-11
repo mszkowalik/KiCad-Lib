@@ -38,7 +38,7 @@ in one document. Open the document before you change the module.
 | Production programming | `flasher/` | `flasher/CLAUDE.md` |
 | The KiCad sync plugin this packages | `pcm_plugin/` | `pcm_plugin/CLAUDE.md` |
 | The Select Similar plugin this packages | `select_similar_plugin/` | `select_similar_plugin/CLAUDE.md` |
-| The Gloss plugin this packages | `gloss_plugin/` | `gloss_plugin/CLAUDE.md` |
+| The Layout Workbench plugin this packages | `workbench_plugin/` | `workbench_plugin/CLAUDE.md` |
 | The MCP server agents install, and the token file it reads | `mcp_server/` | `mcp_server/CLAUDE.md` |
 | Previews, and what a footprint preview ADDS to the source to look like KiCad's editor | `render.py`, `preview_style.py` | the `preview_style.py` docstring |
 

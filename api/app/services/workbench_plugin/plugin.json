@@ -1,0 +1,20 @@
+{
+    "identifier": "com.sevensigma.workbench",
+    "name": "Layout Workbench",
+    "description": "Layout tools for the KiCad PCB editor. Gloss straightens tracks, pulls track ends to the pad or via centre, moves vias out of pads, snaps to a grid, and pulls parallel tracks together or spreads them out. Undo reverts a run.",
+    "runtime": {
+        "type": "python"
+    },
+    "actions": [
+        {
+            "identifier": "workbench",
+            "name": "Layout Workbench",
+            "description": "Open the Layout Workbench panel",
+            "show-button": true,
+            "scopes": ["pcb"],
+            "entrypoint": "workbench.py",
+            "icons-light": ["icon-light-24.png", "icon-light-48.png"],
+            "icons-dark": ["icon-dark-24.png", "icon-dark-48.png"]
+        }
+    ]
+}

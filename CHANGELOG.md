@@ -1,5 +1,24 @@
 # Changelog
 
+## 2026-12-11 (Layout Workbench 1.1.0)
+
+- **The Workbench draws controlled-impedance lines** (decision 0120). A `wb:line class=SC_50`
+  area draws, for every net of the net class, the line copper from thin guide tracks, the solder
+  mask opening, the cut-out on the layers between the line and its reference, and a via fence.
+  The panel sets the width and the clearance of the net class, and writes a marked block into the
+  `.kicad_dru` of the project. Bends are mitred or round. At a pad narrower than the line, the
+  copper narrows to the pad and widens again like a teardrop.
+- **A line can also be plain tracks.** With `copper=tracks` the designer routes the line, and KiCad
+  can tune its length. The Workbench draws only what goes around it, moves a track end that runs
+  past its pad back into the pad, and removes a stub shorter than 0.02 mm.
+- **Every area can be switched off.** Clear **Enabled** in the panel, or write `enabled=no` in the
+  area name: the panel removes what the area drew and draws nothing there.
+- **The parameters of a line are in groups.** The rows under a line area in the list are Line,
+  Route, Neck, Solder mask, Cut-out and Via fence. A click on a row shows its parameters.
+- **Regression tests keep a board the same.** The generators run on boards cut from the CE Dongle
+  V3.4 board, and the result must match the recorded one: the copper to 0.0001 mm², the vias to
+  1 µm. The tests also check that the line copper meets every pad over the whole width.
+
 ## 2026-12-10 (Select Similar 1.0.1)
 
 - **The Select Similar panel works on macOS 27.** The panel used Tk 8.6.12 from KiCad 10.0.8. On
@@ -8,6 +27,40 @@
   item worked on macOS 27.0.1 (2026-12-10). The groups in the grid no longer fold.
 - **The Select Similar panel opens in front of KiCad.** It makes itself the active app when it opens
   and on a second click of the toolbar button.
+
+## 2026-12-10 (Layout Workbench 1.0.0)
+
+- **The Layout Workbench replaces Gloss** (decision 0119). It holds the same Gloss tool. The
+  repository no longer offers Gloss. In KiCad, open the Plugin and Content Manager, uninstall
+  Gloss, click Refresh, and install Layout Workbench from Plugins. The other four packages keep
+  their versions.
+- **The Gloss buttons work on macOS 27.** The panel used Tk 8.6.12 from KiCad 10.0.8. On macOS 27
+  that Tk gets no mouse clicks, so Preview, Gloss and Undo did nothing. The panel now uses the
+  wxPython that KiCad ships. A real click on each button worked on macOS 27.0.1 (2026-12-10).
+- **The Gloss panel opens in front of KiCad.** On macOS it opened behind the PCB editor. The panel
+  now comes to the front when it opens and on a second click of the toolbar button. It does not
+  stay on top of other windows.
+- **Gloss shows the board before and after a run, side by side.** Preview and Gloss open a window
+  with two views that pan and zoom together, as set in the user's KiCad mouse and touchpad
+  preferences. The changed tracks and vias have an outline, and the rest of the board is dimmed. A
+  list of the changed places takes the view to each place.
+- **The panel draws Workbench areas in the PCB editor** (decision 0118). The new Areas tab adds
+  an edge stitching area along the board outline or along the selected edge lines, and a keep
+  mask area from the courtyards of the selected parts. While Live is on, the panel redraws an
+  area about 3 s after the designer changes it, and deletes what a deleted area drew.
+  A third tool, Copper pour, adds a `wb:pour` area: a copper zone along the board outline on
+  the chosen net and layers, redrawn when the board outline changes. An edge area is also
+  redrawn when an item within 2 mm of it changes, for example a part that moves. After a change
+  of the tracks near an area, the panel waits for 4 s without routing. The panel fills only
+  the zones it drew, with the KiCad action Fill Zone, so KiCad connects the strip vias. The edge
+  parameter `silk=ignore` lets the mask opening run under the silkscreen, and `court_skip=SW2`
+  lets strip vias stand in the courtyard of the parts it names. The panel shows a parameter with
+  fixed values as a list. The window is one narrow column that scrolls, with a **Keep on top**
+  check box. The area list is a tree, with each keep mask area under the edge areas it overlaps. At the start, the panel redraws an area whose drawn items no longer match the
+  board. **Redraw all** also fills every zone. The panel writes its output to a log file, so a
+  full pipe no longer stops it. On a copy
+  of the CE Dongle V3.4 board, an area along the whole outline drew the same 252 vias as
+  `scripts/edge_strip.py`, and the KiCad DRC did not change (2026-12-10).
 
 ## 2026-12-10 (label rolls by size)
 

@@ -1,0 +1,201 @@
+"""Tests for the geometry helpers of wb:line on shapes built by hand.
+
+They need pcbnew: run them with the Python that ships with KiCad, or with the plugin's Python
+environment, which sees it. Without pcbnew they skip. Units are nanometres, MM = 1 000 000.
+"""
+import math
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+try:
+    import wb_line as L
+    import pcbnew
+except ImportError:  # pragma: no cover
+    L = None
+
+MM = 1_000_000
+
+
+def V(x, y):
+    return pcbnew.VECTOR2I(int(x * MM), int(y * MM))
+
+
+def area(poly):
+    return poly.Area() / MM ** 2
+
+
+def board_with_pad(w, h, deg=0, shape="roundrect", at=(0.0, 0.0)):
+    b = pcbnew.BOARD()
+    b.SetCopperLayerCount(4)
+    fp = pcbnew.FOOTPRINT(b)
+    b.Add(fp)
+    p = pcbnew.PAD(fp)
+    p.SetNumber("1")
+    p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+    p.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_ROUNDRECT if shape == "roundrect" else pcbnew.PAD_SHAPE_RECTANGLE)
+    p.SetSize(pcbnew.F_Cu, V(w, h))
+    if shape == "roundrect":
+        p.SetRoundRectRadiusRatio(pcbnew.F_Cu, 0.25)
+    ls = pcbnew.LSET()
+    ls.AddLayer(pcbnew.F_Cu)
+    p.SetLayerSet(ls)
+    fp.Add(p)
+    p.SetPosition(V(*at))
+    p.SetOrientationDegrees(deg)
+    return b, p
+
+
+def cross_width(poly, x, y, ux, uy):
+    """mm of copper on a line across the direction (ux, uy) through (x, y) in mm."""
+    band = pcbnew.SHAPE_POLY_SET()
+    band.NewOutline()
+    h, e = 5.0, 0.0005
+    for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+        band.Append(int((x - uy * h * sx + ux * e * sy) * MM), int((y + ux * h * sx + uy * e * sy) * MM))
+    band.BooleanIntersection(poly)
+    return area(band) / (2 * e)
+
+
+@unittest.skipIf(L is None, "needs pcbnew")
+class Chains(unittest.TestCase):
+    def test_a_path_is_one_chain(self):
+        segs = [(V(0, 0), V(1, 0)), (V(2, 1), V(1, 0)), (V(2, 1), V(2, 3))]
+        chains = L._chains(segs)
+        self.assertEqual(len(chains), 1)
+        ends = {(c.x, c.y) for c in (chains[0][0], chains[0][-1])}
+        self.assertEqual(ends, {(0, 0), (2 * MM, 3 * MM)})
+        self.assertEqual(len(chains[0]), 4)
+
+    def test_a_junction_splits_the_chains(self):
+        segs = [(V(0, 0), V(1, 0)), (V(1, 0), V(2, 0)), (V(1, 0), V(1, 1))]
+        self.assertEqual(sorted(len(c) for c in L._chains(segs)), [2, 2, 2])
+
+
+@unittest.skipIf(L is None, "needs pcbnew")
+class Round(unittest.TestCase):
+    def test_a_right_angle_becomes_an_arc(self):
+        pts = [V(0, 0), V(5, 0), V(5, 5)]
+        out = L._round(pts, 1 * MM)
+        self.assertEqual((out[0], out[-1]), (pts[0], pts[-1]))
+        # The arc centre of radius 1 mm sits at (4, 1). Every arc point lies 1 mm from it.
+        for p in out[1:-1]:
+            self.assertAlmostEqual(math.hypot(p.x / MM - 4, p.y / MM - 1), 1.0, places=3)
+
+    def test_a_straight_vertex_stays(self):
+        pts = [V(0, 0), V(1, 1), V(2, 2)]
+        self.assertEqual(L._round(pts, 1 * MM), pts)
+
+    def test_a_short_segment_gets_a_smaller_radius(self):
+        pts = [V(0, 0), V(0.4, 0), V(0.4, 5)]
+        out = L._round(pts, 1 * MM)
+        # The arc starts no further back than half the 0.4 mm segment.
+        self.assertGreaterEqual(out[1].x, int(0.2 * MM) - 1)
+
+
+@unittest.skipIf(L is None, "needs pcbnew")
+class Strip(unittest.TestCase):
+    W = int(0.65 * MM)
+
+    def test_straight(self):
+        s = L._strip([V(0, 0), V(3, 0)], self.W)
+        self.assertAlmostEqual(area(s), 3 * 0.65, places=4)
+
+    def test_a_mitred_right_angle(self):
+        s = L._strip([V(0, 0), V(2, 0), V(2, 2)], self.W)
+        self.assertEqual(s.OutlineCount(), 1)
+        self.assertAlmostEqual(area(s), 2 * 2 * 0.65, places=3)
+
+    def test_a_straight_vertex_leaves_no_sliver(self):
+        s = L._strip([V(0, 0), V(1, 1), V(2, 2)], self.W)
+        self.assertEqual(s.OutlineCount(), 1)
+        self.assertAlmostEqual(area(s), 2 * math.sqrt(2) * 0.65, places=3)
+
+    def test_round_bends_stay_one_outline(self):
+        s = L._strip([V(0, 0), V(3, 0), V(3, 3), V(6, 6)], self.W, 1 * MM)
+        self.assertEqual(s.OutlineCount(), 1)
+        self.assertEqual(s.HoleCount(0), 0)
+
+
+@unittest.skipIf(L is None, "needs pcbnew")
+class Taper(unittest.TestCase):
+    def test_widths_and_area(self):
+        t = L._taper([V(0, 0), V(0, 1)], int(0.2 * MM), int(0.65 * MM))
+        self.assertEqual(t.OutlineCount(), 1)
+        self.assertAlmostEqual(cross_width(t, 0, 0.001, 0, 1), 0.2, delta=0.003)
+        self.assertAlmostEqual(cross_width(t, 0, 0.999, 0, 1), 0.65, delta=0.003)
+        # The smoothstep curve has a mean of 1/2: the area is the mean width times the length.
+        self.assertAlmostEqual(area(t), (0.2 + 0.65) / 2, delta=0.002)
+
+    def test_the_sides_have_no_kink_at_the_ends(self):
+        t = L._taper([V(0, 0), V(0, 1)], int(0.2 * MM), int(0.65 * MM))
+        self.assertAlmostEqual(cross_width(t, 0, 0.03, 0, 1), 0.2, delta=0.005)
+        self.assertAlmostEqual(cross_width(t, 0, 0.97, 0, 1), 0.65, delta=0.005)
+
+    def test_a_bend_stays_one_outline(self):
+        pts = L._round([V(0, 0), V(0, -0.5), V(0.22, -0.72)], 1 * MM)
+        t = L._taper(pts, int(0.2 * MM), int(0.65 * MM))
+        self.assertEqual(t.OutlineCount(), 1)
+        self.assertEqual(t.HoleCount(0), 0)
+
+
+@unittest.skipIf(L is None, "needs pcbnew")
+class Pads(unittest.TestCase):
+    def test_width_across(self):
+        _, pad = board_with_pad(0.2, 0.85)
+        poly = L._pad_poly(pad, pcbnew.F_Cu)
+        self.assertAlmostEqual(L._width_across(poly, 1, 0) / MM, 0.2, delta=0.002)
+        self.assertAlmostEqual(L._width_across(poly, 0, 1) / MM, 0.85, delta=0.002)
+
+    def test_pad_box_has_square_corners(self):
+        _, pad = board_with_pad(0.54, 0.64)
+        box = L._pad_box(pad, pcbnew.F_Cu)
+        corner = V(0.27 - 0.001, 0.32 - 0.001)
+        self.assertFalse(L._pad_poly(pad, pcbnew.F_Cu).Contains(corner))
+        self.assertTrue(box.Contains(corner))
+
+    def test_to_pad_centre(self):
+        b, pad = board_with_pad(0.2, 0.85)
+        pad_at = lambda v, code: pad if L._pad_poly(pad, pcbnew.F_Cu).Contains(v) else None  # noqa: E731
+        out = L._to_pad_centre([V(0.05, -2), V(0.05, -0.3)], 0, pad_at)
+        self.assertEqual((out[-1].x, out[-1].y), (int(0.05 * MM), 0))
+        self.assertEqual(out[0], V(0.05, -2))
+
+    def test_flat_end_of_a_strip_wider_than_the_pad_is_the_pad_edge(self):
+        _, pad = board_with_pad(0.54, 0.64)
+        poly = L._pad_poly(pad, pcbnew.F_Cu)
+        q = [V(0, 0), V(2, 0)]
+        qc = L._cum(q)
+        ex = L._exit(q, qc, poly)
+        self.assertEqual(L._flat_end(q, qc, poly, int(0.65 * MM), ex), ex)
+        d = L._flat_end(q, qc, poly, int(0.3 * MM), ex)
+        self.assertTrue(0 < d <= ex)
+
+    def test_end_in_pad(self):
+        b, pad = board_with_pad(0.54, 0.64)
+        t = pcbnew.PCB_TRACK(b)
+        t.SetStart(V(-2, 0))
+        t.SetEnd(V(0.27, 0))                   # on the far edge: the round end pokes out
+        t.SetWidth(int(0.3 * MM))
+        t.SetLayer(pcbnew.F_Cu)
+        e = L._end_in_pad(t, 1, pad, pcbnew.F_Cu)
+        self.assertIsNotNone(e)
+        self.assertLessEqual(e.x / MM, 0.27 - 0.15 + 0.006)
+        t.SetWidth(int(0.65 * MM))             # the round end, 0.325 mm, still ends in the pad
+        e = L._end_in_pad(t, 1, pad, pcbnew.F_Cu)
+        self.assertLessEqual(e.x / MM + 0.325, 0.27 + 0.006)
+
+    def test_no_end_fits_a_pad_much_narrower_than_the_track(self):
+        b, pad = board_with_pad(0.85, 0.2)
+        t = pcbnew.PCB_TRACK(b)
+        t.SetStart(V(-2, 0))
+        t.SetEnd(V(0, 0))
+        t.SetWidth(int(0.65 * MM))
+        t.SetLayer(pcbnew.F_Cu)
+        self.assertIsNone(L._end_in_pad(t, 1, pad, pcbnew.F_Cu))
+
+
+if __name__ == "__main__":
+    unittest.main()
