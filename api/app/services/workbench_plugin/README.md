@@ -39,7 +39,9 @@ Gloss does not move:
    Workbench needs it. If **Gloss** is installed, uninstall it first: the
    Layout Workbench replaces it.
 3. Start the PCB editor again. KiCad builds a Python environment for the
-   plugin from `requirements.txt`. It downloads `kicad-python` from PyPI.
+   plugin from `requirements.txt`. It downloads `kicad-python` from PyPI, and
+   the packages of the live impedance where they have a wheel (see "Live
+   impedance").
 4. Click the Layout Workbench button on the toolbar.
 
 Later versions arrive as ordinary updates in the Plugin and Content Manager.
@@ -198,16 +200,18 @@ Each redraw is two KiCad Undo entries: the items, then their group.
 ### Controlled-impedance lines
 
 A `wb:line` area applies to a whole net class, for example `wb:line class=SC_50`.
-The schematic assigns the nets to the class. The values come from the field
+The schematic assigns the nets to the class. The parameter names follow the field
 solver of the platform: `w`, `gap`, `layer`, `ref`, `type`, the mask, the
-cut-out and the fence. Type them into the parameters. The panel does not read
-the solver.
+cut-out and the fence. The panel solves the impedance of the line on your
+computer: see "Live impedance" below.
 
 1. Route a thin guide track for each connection of the class: a track no wider
    than `guide` (0.25 mm). End it in the pads. The board rules must allow the
    guide width: on the CE Dongle V3.4 board the DRC floor is 0.2 mm.
 2. Select one guide and click **Add: Line**. The panel takes the net class of the
-   selection and adds an area along the whole board outline.
+   selection and adds an area along the whole board outline. To draw only some
+   segments, select their guides or tracks and click **Add: Line on selection**
+   (see "Part of a line" below).
 3. Set the parameters. The panel groups them into Line, Route, Neck, Solder mask,
    Cut-out and Via fence: these are rows under the area in the list.
 
@@ -221,7 +225,7 @@ changed rule file only after **OK** in **Board Setup**.
 
 | `copper` | The line copper | What the generator draws |
 |---|---|---|
-| `zones` (default) | One zone of width `w` per chain of guides, priority 60, above every pour. `bends=45` mitres a bend, `bends=round` makes it an arc of radius `bend_r` on the centre line. | All of it. |
+| `zones` (default) | One zone of width `w` per chain of guides, priority 60 or 61, above every pour. `bends=45` mitres a bend, `bends=round` makes it an arc of radius `bend_r` on the centre line. | All of it. |
 | `tracks` | Plain tracks of width `w` that the designer routes. KiCad can tune the length and shove the line with its router. | The mask opening, the cut-out, the series keepouts and the fence. It moves a track end that runs past the far edge of its pad back into the pad, and removes a stub shorter than 0.02 mm. |
 
 At a pad, the zone ends flat where the whole width still lies in the pad. Its
@@ -234,6 +238,79 @@ Dongle V3.4 board this is the 0.2 mm pad U1.1, the antenna pin of the ESP32-C6.
 
 A part with two or more pads on the line nets, such as a series resistor, gets a
 keepout between its pads, so that no pour and no via goes there.
+
+#### Live impedance
+
+When you select a line area, the panel solves the line with the field solver of
+the platform, on your computer, with no connection to Henry. It shows the result
+under the Line section:
+
+```
+Z0 49.70 Ω, target 50 Ω: -0.6 %
+eps_eff 2.695, board stackup, 2.4 GHz
+```
+
+The panel solves again 0.5 s after you change a value. A value that you type
+counts before you click **Apply**, so you can try a width first. A solve takes 2
+to 4 s. The tool tip of the result lists the solver notes: the cut-out, the
+fence, the mask opening and the finish.
+
+| Parameter | Default | What it does |
+|---|---|---|
+| `target` | 50 | The impedance that the line must have, in Ω. |
+| `freq` | 2.4 | The design frequency, in GHz. |
+| `stackup` | `board` | `board`: the stackup of **Board Setup > Physical Stackup**, with its epsilon_r and loss tangent at every frequency. A stackup id of the solver library, such as `JLC04161H-7628`: the stackup that the fab publishes, with its frequency-dependent material data. The library is the stackups of Henry, shipped in the plugin: the panel downloads nothing. |
+
+**Apply stackup to board** (under the result) writes the selected library
+stackup into Board Setup > Physical Stackup. KiCad 10 has no API call that writes
+a stackup, so the panel asks first, saves the board, writes the stackup into the
+`.kicad_pcb` file, and loads the file again. The undo history of KiCad is lost.
+The board keeps its copper finish, colours and silkscreen. Each dielectric sheet
+gets the material, epsilon_r and loss tangent of the library at 1 GHz. A copy of
+the file before the change goes to the temporary folder, and the log names it. A
+stackup with another number of copper layers is refused. After the write, the
+field shows `board`: click **Apply** to keep it in the area.
+
+These three parameters redraw nothing. The solve models what the generator
+draws: `cut=coplanar` cuts w + 2 gap out of the layers between, `cut=fence`
+cuts to the fence, and with `cut=none` the nearest copper layer on the way is the
+reference. A line on the bottom layer is solved with the board upside down.
+
+KiCad installs the solver packages (numpy, scipy, shapely and triangle, about
+45 MB) with the plugin, on macOS with Apple silicon, Windows x64 and Linux
+x86_64. On another computer the panel says that it cannot solve, and the rest of
+the Workbench works. The `z0` parameter of Workbench 1.2.0 and older is read
+and not used.
+
+#### Part of a line
+
+An area takes a guide, or a track with `copper=tracks`, when the middle of the
+guide lies in the area. The area outline only chooses the guides: the mask
+opening and the fence can reach past it.
+
+**Add: Line on selection** makes an area from the selected tracks: a narrow
+outline over each track, with flat ends at the track ends, on a 0.001 mm grid.
+If every selected track is wider than `guide`, the area gets `copper=tracks`.
+Use it to give some segments other parameters, for example no fence, and draw
+the next segments with a second area of the same class.
+
+Where a taken guide ends and exactly one straight guide of the same net, not
+taken by the area, continues it, the area cuts its line on the mitre line of
+that joint: the copper, the mask opening, the cut-out and the fence. No fence
+via lies within half of `min_gap` of the cut. The second area does the same from
+its side, so the two lines meet with no gap and no overlap. At a series part
+between two areas, the cut runs across the middle between its pads, and each
+area draws half of the keepout.
+
+KiCad fills only one of two zones of one net and one priority that touch, and
+its DRC reports them. Two zones that meet at a joint therefore get priority 60
+and 61. An arc, or a branch of three or more guides, is no joint: the line ends
+flat there.
+
+The panel writes a note in the log when two line areas of one class take the
+same guide. When two enabled line areas of one class have a different `w` or
+`gap`, the panel writes neither the net class nor the `.kicad_dru` block of
+that class, and says so in the log.
 
 ### Draw areas in a closed board file
 
@@ -296,6 +373,11 @@ with the panel.
 | `tools/make_icons.py` | Draws the toolbar icons and the package icon. |
 | `tests/` | `python3 -m unittest discover -s tests`, from this folder. |
 | `wb_line.py` | The `wb:line` generator. |
+| `wb_stackup.py` | Apply stackup to board: a library stackup as the `(stackup ...)` block of the board file. |
+| `wb_solve.py` | The live impedance of a line area: builds the solver request and runs the solver in a child process. |
+| `../fieldsolver/` | The field solver of the platform. The PCM package carries it as `plugins/fieldsolver`. |
+| `tests/test_wb_stackup.py` | The written stackup block: thicknesses, sub-layers, what the board keeps. |
+| `tests/test_wb_solve.py` | The solver request. With the solver packages installed, also the solve against the platform's result. |
 | `tests/test_wb_line.py` | The geometry helpers of `wb:line` on shapes built by hand. They need `pcbnew`. |
 | `tests/test_golden.py` | The regression tests of the generators on real board geometry, `tests/golden/`. They need `pcbnew`: run them with the Python that ships with KiCad. Without `pcbnew` they skip. |
 | `tests/golden/make_fixtures.py` | Cuts a fixture board for these tests out of a real board. |

@@ -76,7 +76,7 @@ PLUGIN_VERSION = "1.5.1"  # bump when the plugin source changes — PCM update d
 SIMILAR_ID = "com.sevensigma.select-similar"
 SIMILAR_VERSION = "1.0.1"  # the same manual rule as PLUGIN_VERSION, for Select Similar
 WORKBENCH_ID = "com.sevensigma.workbench"
-WORKBENCH_VERSION = "1.1.0"  # the same manual rule as PLUGIN_VERSION, for the Layout Workbench
+WORKBENCH_VERSION = "1.3.0"  # the same manual rule as PLUGIN_VERSION, for the Layout Workbench
 MODELS_INSTALL_DIR = MODELS_ID.replace(".", "_")
 LIB_INSTALL_DIR = LIB_ID.replace(".", "_")
 PCM_FP_PREFIX = "PCM_"  # KiCad's hardcoded auto-registration nickname prefix
@@ -145,6 +145,9 @@ _SIMILAR_SRC = Path(__file__).parent / "select_similar_plugin"
 _SIMILAR_NOT_SHIPPED = {"README.md", "CLAUDE.md", "icon-pcm.png"}
 _WORKBENCH_SRC = Path(__file__).parent / "workbench_plugin"
 _WORKBENCH_NOT_SHIPPED = _SIMILAR_NOT_SHIPPED  # tests/ and tools/ are folders: never shipped
+# The Workbench also ships the field solver package, so that a line area solves on the user's
+# computer (decision 0122). Its Python files and its data, nothing else: no CLAUDE.md, no cache.
+_FIELDSOLVER_SRC = Path(__file__).parent / "fieldsolver"
 # The same for the sync plugin. Until 2026-11-01 its CLAUDE.md went into every
 # user's KiCad plugins folder, and each edit of that document rebuilt the
 # repository under an unchanged plugin version.
@@ -320,8 +323,16 @@ def _similar_files() -> list[tuple[str, bytes]]:
     return _tool_files(_SIMILAR_SRC, _SIMILAR_NOT_SHIPPED)
 
 
+def _fieldsolver_files() -> list[tuple[str, bytes]]:
+    out = [(f"plugins/fieldsolver/{f.name}", f.read_bytes())
+           for f in sorted(_FIELDSOLVER_SRC.glob("*.py"))]
+    out += [(f"plugins/fieldsolver/data/{f.name}", f.read_bytes())
+            for f in sorted((_FIELDSOLVER_SRC / "data").glob("*.json"))]
+    return out
+
+
 def _workbench_files() -> list[tuple[str, bytes]]:
-    return _tool_files(_WORKBENCH_SRC, _WORKBENCH_NOT_SHIPPED)
+    return _tool_files(_WORKBENCH_SRC, _WORKBENCH_NOT_SHIPPED) + _fieldsolver_files()
 
 
 def _zip_of(files) -> "callable":

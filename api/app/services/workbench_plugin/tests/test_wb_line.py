@@ -197,5 +197,107 @@ class Pads(unittest.TestCase):
         self.assertIsNone(L._end_in_pad(t, 1, pad, pcbnew.F_Cu))
 
 
+def track(b, a, c, width=0.1):
+    t = pcbnew.PCB_TRACK(b)
+    t.SetStart(V(*a))
+    t.SetEnd(V(*c))
+    t.SetWidth(int(width * MM))
+    t.SetLayer(pcbnew.F_Cu)
+    b.Add(t)
+    return t
+
+
+def box(x0, y0, x1, y1):
+    return L._quad([(x0 * MM, y0 * MM), (x1 * MM, y0 * MM), (x1 * MM, y1 * MM), (x0 * MM, y1 * MM)])
+
+
+@unittest.skipIf(L is None, "needs pcbnew")
+class InArea(unittest.TestCase):
+    def test_the_middle_decides(self):
+        b = pcbnew.BOARD()
+        t = track(b, (0, 0), (10, 0))
+        self.assertTrue(L.in_area(t, box(-1, -1, 6, 1)))     # the middle (5, 0) is in
+        self.assertFalse(L.in_area(t, box(-1, -1, 4, 1)))    # one end is in, the middle is not
+        self.assertTrue(L.in_area(t, None))
+
+    def test_two_areas_that_meet_on_a_track_never_both_take_it(self):
+        b = pcbnew.BOARD()
+        t = track(b, (0, 0), (10, 0))
+        left, right = box(-1, -1, 3.7, 1), box(3.7, -1, 11, 1)
+        self.assertEqual([L.in_area(t, left), L.in_area(t, right)], [False, True])
+
+
+@unittest.skipIf(L is None, "needs pcbnew")
+class OpenEnds(unittest.TestCase):
+    def ends(self, segs, taken):
+        return L._open_ends([(str(i), 1, V(*a), V(*c), True, i in taken) for i, (a, c) in enumerate(segs)])
+
+    def test_a_track_between_two_others_has_two_joints(self):
+        out = self.ends([((0, 0), (1, 0)), ((1, 0), (2, 1)), ((2, 1), (3, 1))], {1})
+        self.assertEqual(len(out), 2)
+        far = {(v[1].x, v[1].y) for v in out.values()}
+        self.assertEqual(far, {(0, 0), (3 * MM, 1 * MM)})
+
+    def test_a_branch_is_no_joint(self):
+        out = self.ends([((0, 0), (1, 0)), ((1, 0), (2, 0)), ((1, 0), (1, 1))], {0})
+        self.assertEqual(out, {})
+
+    def test_a_taken_neighbour_is_no_joint(self):
+        self.assertEqual(self.ends([((0, 0), (1, 0)), ((1, 0), (2, 0))], {0, 1}), {})
+
+    def test_an_arc_is_no_joint(self):
+        segs = [((0, 0), (1, 0)), ((1, 0), (2, 0))]
+        out = L._open_ends([("0", 1, V(0, 0), V(1, 0), True, True), ("1", 1, V(1, 0), V(2, 0), False, False)])
+        self.assertEqual(out, {})
+        self.assertEqual(len(self.ends(segs, {0})), 1)
+
+
+@unittest.skipIf(L is None, "needs pcbnew")
+class Beyond(unittest.TestCase):
+    def test_a_straight_joint_cuts_square(self):
+        past = L._beyond(V(0, 0), V(5, 0), V(10, 0), 2 * MM)
+        self.assertTrue(past.Contains(V(5.01, 0.9)))
+        self.assertFalse(past.Contains(V(4.99, 0.9)))
+        self.assertTrue(past.Contains(V(11.9, 0)))           # past the far end by the reach
+
+    def test_a_bend_cuts_on_the_mitre_line(self):
+        # A 90-degree bend at (5, 0): the mitre line runs through (5, 0) and (4, 1).
+        past = L._beyond(V(0, 0), V(5, 0), V(5, 5), 2 * MM)
+        self.assertTrue(past.Contains(V(4.6, 0.5)))          # beyond the mitre line
+        self.assertFalse(past.Contains(V(4.4, 0.5)))
+        self.assertFalse(past.Contains(V(4.9, -0.2)))
+
+    def test_back_moves_the_cut_towards_the_area(self):
+        past = L._beyond(V(0, 0), V(5, 0), V(10, 0), 2 * MM, back=0.4 * MM)
+        self.assertTrue(past.Contains(V(4.7, 0)))
+        self.assertFalse(past.Contains(V(4.5, 0)))
+
+    def test_a_u_turn_has_no_cut(self):
+        self.assertIsNone(L._beyond(V(0, 0), V(5, 0), V(0, 0), 2 * MM))
+
+
+@unittest.skipIf(L is None, "needs pcbnew")
+class SelectionArea(unittest.TestCase):
+    def test_it_holds_the_selection_and_not_its_neighbours(self):
+        b = pcbnew.BOARD()
+        before = track(b, (0, 0), (0.15, 0))                  # a short neighbour
+        mine = [track(b, (0.15, 0), (5, 0)), track(b, (5, 0), (8, 3))]
+        after = track(b, (8, 3), (8, 3.2))
+        poly = L.selection_area(mine)
+        for t in mine:
+            self.assertTrue(L.in_area(t, poly))
+        for t in (before, after):
+            self.assertFalse(L.in_area(t, poly))
+
+    def test_the_rings_stay_on_the_guide(self):
+        b = pcbnew.BOARD()
+        mine = [track(b, (0.1234, 0.5678), (5.4321, 2.2222))]
+        polys = L.selection_rings(mine)
+        self.assertEqual(len(polys), 1)
+        p = L._quad([(x * MM, y * MM) for x, y in polys[0][0]])
+        self.assertTrue(L.in_area(mine[0], p))
+        self.assertTrue(p.Contains(V(0.13, 0.57)) and p.Contains(V(5.42, 2.22)))
+
+
 if __name__ == "__main__":
     unittest.main()

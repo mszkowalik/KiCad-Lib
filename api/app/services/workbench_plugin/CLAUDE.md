@@ -45,6 +45,20 @@ these modules. `services/pcm.py` only zips the files.
   (2026-12-10). The plugin environment sees KiCad's own wxPython, because
   KiCad builds it with `include-system-site-packages = true`. Check a panel
   change with a real mouse click, not with `invoke()` or a posted event.
+- **The live impedance runs `services/fieldsolver` in the plugin** (decision
+  [0122](../../../../docs/decisions/0122-a-line-area-solves-its-impedance-on-the-designers-computer.md)).
+  `wb_solve.py` finds it beside this folder in the repository and in
+  `plugins/fieldsolver` in the PCM zip, which `pcm._fieldsolver_files` fills. A
+  solver package in `requirements.txt` without a platform marker stops the whole
+  plugin on a computer with no wheel for it: KiCad then never marks the plugin
+  ready, and the toolbar button does nothing.
+- **KiCad 10 cannot write a stackup over the IPC API** (no `UpdateBoardStackup` handler, 10.0
+  and master, 2026-12-12). `wb_kipy.write_stackup` saves the board, edits the file with
+  `wb_stackup.py` and calls `revert()`. Do not use this path for anything that an IPC call can
+  write: it drops the undo history.
+- **The poll refills the parameter fields every 0.6 s.** A field the designer changed is in
+  `AreasPage.edited` and keeps its value until the area name changes. A new field binds `_edit`,
+  or its value goes back before Apply (a `wx.Choice` on macOS takes no focus).
 - **Every generator geometry gets a regression case, and stays one.** A board
   opened after a year must draw the same copper, unless we changed the method on
   purpose. `tests/test_golden.py` runs each case of `tests/golden/cases.json` on

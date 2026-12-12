@@ -128,7 +128,12 @@ LINE_DEFAULTS = {
     "neck_pad": 0.4,        # a pad narrower than this across the line gets a neck, mm
     "neck_len": 0.8,        # the neck reaches at least this far from the pad edge, to a bend
                             # of the guide, mm. V3.4: 0.83 mm to U1.1, a 0.2 mm pad
-    "z0": 0.0,              # the impedance the field solver gave, ohm: shown, not used
+    "z0": 0.0,              # before 1.3.0: the impedance typed from the platform, ohm. Not used
+    # The live impedance (wb_solve.py, decision 0122). A change of these redraws nothing.
+    "target": 50.0,         # the impedance the line must have, ohm
+    "freq": 2.4,            # the design frequency, GHz: the default of the platform solver
+    "stackup": "board",     # board: Board Setup > Physical Stackup. Or a stackup id of the solver
+                            # library, such as JLC04161H-7628
 }
 
 LINE_KEYS = {
@@ -158,7 +163,23 @@ LINE_KEYS = {
     "neck_pad": ("neck_pad", float),
     "neck_len": ("neck_len", float),
     "z0": ("z0", float),
+    "target": ("target", float),
+    "freq": ("freq", float),
+    "stackup": ("stackup", str),
 }
+
+# The keys of a line area that only the live impedance reads (wb_solve.py). A change of one of
+# them redraws nothing.
+SOLVER_ONLY = ("z0", "target", "freq", "stackup")
+STACKUP_ID = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def geometry_name(name: str) -> str:
+    """The area name without the keys that only the solver reads: the part that decides a redraw."""
+    if not name.startswith(PREFIX + "line"):
+        return name
+    words = name.split()
+    return " ".join(w for w in words if w.split("=", 1)[0] not in SOLVER_ONLY)
 
 KINDS = {"edge": (EDGE_DEFAULTS, EDGE_KEYS), "keepmask": ({}, {}), "pour": (POUR_DEFAULTS, POUR_KEYS),
          "line": (LINE_DEFAULTS, LINE_KEYS)}
@@ -277,6 +298,12 @@ def parameters(name: str, defaults: dict = None) -> tuple:
             raise AreaError(f"guide={p['guide_max']} mm is not narrower than w={p['w']} mm")
         if p["via_min_gap"] > p["via_pitch"]:
             raise AreaError(f"min_gap {p['via_min_gap']} mm is larger than pitch {p['via_pitch']} mm")
+        if p["target"] <= 0:
+            raise AreaError("target must be more than 0 ohm")
+        if not 0.001 <= p["freq"] <= 100:
+            raise AreaError(f"freq={p['freq']}: give the design frequency in GHz, from 0.001 to 100")
+        if not STACKUP_ID.match(p["stackup"]):
+            raise AreaError(f"stackup={p['stackup']!r}: use board, or a stackup id such as JLC04161H-7628")
     if kind == "pour":
         if p["priority"] < 0:
             raise AreaError(f"priority {p['priority']} is below 0")

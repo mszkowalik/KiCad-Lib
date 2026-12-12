@@ -110,3 +110,23 @@ def test_a_workbench_change_keeps_the_other_versions(data_dir, monkeypatch):
         assert second["packages"][key]["version"] == first["packages"][key]["version"]
         assert second["packages"][key]["zip"] == first["packages"][key]["zip"]
     assert second["packages"]["workbench"]["zip"] != first["packages"]["workbench"]["zip"]
+
+
+def test_the_zip_carries_the_field_solver_for_the_live_impedance(data_dir):
+    """Decision 0122: a line area solves on the user's computer with the solver package."""
+    meta = pcm.ensure_built()
+    with zipfile.ZipFile(data_dir / "pcm" / meta["packages"]["workbench"]["zip"]) as zf:
+        names = set(zf.namelist())
+    src = pcm._FIELDSOLVER_SRC
+    needed = {f"plugins/fieldsolver/{f.name}" for f in src.glob("*.py")}
+    needed |= {"plugins/fieldsolver/data/stackups.json", "plugins/fieldsolver/data/materials.json"}
+    assert needed <= names
+    assert not any(n.startswith("plugins/fieldsolver/") and n.endswith((".md", ".pyc")) for n in names)
+
+
+def test_the_field_solver_parses_as_python_3_9():
+    """KiCad 10.0 on macOS runs plugins on its bundled Python 3.9. The platform runs a newer
+    Python, so syntax such as match or except* in the solver would break only the plugin."""
+    import ast
+    for f in sorted(pcm._FIELDSOLVER_SRC.glob("*.py")):
+        ast.parse(f.read_text(), filename=str(f), feature_version=(3, 9))

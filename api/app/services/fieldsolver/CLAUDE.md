@@ -10,6 +10,14 @@ a self-contained package (P1 triangles on a Triangle mesh, scipy sparse solves)
 that imports nothing from the platform; the router is the platform half. Design
 record: `docs/decisions/0002-field-solver-in-the-platform.md`.
 
+- **The package also runs inside KiCad.** The Layout Workbench zip carries it
+  as `plugins/fieldsolver`, and the panel solves a line area with it on the
+  designer's computer (decision
+  [0122](../../../../docs/decisions/0122-a-line-area-solves-its-impedance-on-the-designers-computer.md)).
+  So it must keep importing nothing from the platform, and it must run on KiCad's
+  Python 3.9: `api/tests/pcm` parses it as 3.9, but a 3.10 runtime feature such
+  as `X | Y` outside an annotation passes that check and fails in KiCad. A change
+  here reaches every KiCad at the next `WORKBENCH_VERSION`.
 - **Its dependencies are new and one of them is licence-constrained.** numpy,
   scipy, shapely and `triangle`; Triangle is free for personal and research use
   but NOT for commercial distribution. It also needs TWO requirements for one

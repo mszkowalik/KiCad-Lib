@@ -157,5 +157,24 @@ class LineRules(unittest.TestCase):
                 self.assertTrue(f.read().startswith("(version 1)"))
 
 
+@unittest.skipIf(wk is None, "kipy is not installed")
+class LineConflicts(unittest.TestCase):
+    def test_one_value_per_class(self):
+        names = ["wb:line class=SC_50", "wb:line class=SC_50 bends=round", "wb:line class=SC_90 w=0.3"]
+        self.assertEqual(wk.line_conflicts(names), {})
+
+    def test_two_widths_of_one_class(self):
+        names = ["wb:line class=SC_50", "wb:line class=SC_50 w=0.5", "wb:edge"]
+        self.assertEqual(wk.line_conflicts(names), {"SC_50": [(0.5, 0.2), (0.65, 0.2)]})
+
+    def test_a_disabled_area_does_not_count(self):
+        names = ["wb:line class=SC_50", "wb:line class=SC_50 gap=0.3 enabled=no", "wb:line class="]
+        self.assertEqual(wk.line_conflicts(names), {})
+
+    def test_the_board_defaults_count(self):
+        names = ["wb:line class=SC_50", "wb:line class=SC_50 w=0.5"]
+        self.assertEqual(wk.line_conflicts(names, {"line": {"w": 0.5}}), {})
+
+
 if __name__ == "__main__":
     unittest.main()

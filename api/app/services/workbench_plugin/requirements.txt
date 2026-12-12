@@ -4,3 +4,17 @@
 # Gloss ran on kicad-python 0.8.0 with KiCad 10.0.8 (verified 2026-12-09).
 # It needs pynng, which has wheels for KiCad's bundled Python 3.9.
 kicad-python==0.8.0
+
+# The live impedance of a line area runs the field solver of the platform
+# (decision 0122). KiCad installs with --only-binary :all:, and one package
+# without a wheel fails the whole install: KiCad then never marks the plugin
+# ready, and the toolbar button does nothing. So the solver packages install
+# only where triangle has a wheel (triangle 20250106: macOS arm64, Windows
+# x64, Linux x86_64, checked 2026-12-12). Elsewhere the panel says that it
+# cannot solve, and the rest of the Workbench works. No upper bounds: pip takes
+# the newest wheel for the Python of the KiCad (numpy 2.0.2 and scipy 1.13.1
+# on Python 3.9).
+numpy>=1.24; (sys_platform == "darwin" and platform_machine == "arm64") or (sys_platform == "win32" and platform_machine == "AMD64") or (sys_platform == "linux" and platform_machine == "x86_64")
+scipy>=1.10; (sys_platform == "darwin" and platform_machine == "arm64") or (sys_platform == "win32" and platform_machine == "AMD64") or (sys_platform == "linux" and platform_machine == "x86_64")
+shapely>=2.0; (sys_platform == "darwin" and platform_machine == "arm64") or (sys_platform == "win32" and platform_machine == "AMD64") or (sys_platform == "linux" and platform_machine == "x86_64")
+triangle>=20250106; (sys_platform == "darwin" and platform_machine == "arm64") or (sys_platform == "win32" and platform_machine == "AMD64") or (sys_platform == "linux" and platform_machine == "x86_64")

@@ -20,7 +20,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 
-from kipy.board_types import BoardText, Group, Track, Via, Zone
+from kipy.board_types import ArcTrack, BoardText, Group, Track, Via, Zone
 from kipy.geometry import PolygonWithHoles, PolyLine, PolyLineNode, Vector2
 from kipy.proto.board import board_types_pb2 as bt
 from kipy.proto.board.board_types_pb2 import BoardLayer
@@ -50,7 +50,7 @@ class Area:
 
 def _outline_key(zone: Zone) -> str:
     h = hashlib.sha1()
-    h.update(zone.name.encode())
+    h.update(wb_areas.geometry_name(zone.name).encode())    # target= and the like redraw nothing
     h.update(repr(list(zone.layers)).encode())
     for poly in zone._proto.outline.polygons:
         h.update(poly.SerializeToString())
@@ -71,6 +71,64 @@ def workbench_groups(board) -> dict:
         if wb_areas.is_area_name(name):
             out[name[len(wb_areas.PREFIX):]] = (g._proto.id.value, [i.value for i in g._proto.items])
     return out
+
+
+def read_stackup(board) -> tuple:
+    """(layers, finish) of the board stackup, for wb_solve.board_stackup: from the top, in mm.
+
+    A dielectric of several sheets lists each sheet. A dielectric layer has no KiCad layer.
+    """
+    from kipy.proto.board import board_pb2 as bp
+    from kipy.util.board_layer import canonical_name
+    st = board.get_stackup()
+    out = []
+    for l in st.layers:
+        if not l.enabled:
+            continue
+        if l.type == bp.BSLT_COPPER:
+            out.append({"kind": "copper", "layer": canonical_name(l.layer), "t": l.thickness / NM})
+        elif l.type == bp.BSLT_DIELECTRIC and l.dielectric is not None:
+            out.append({"kind": "dielectric", "sub": [
+                {"t": d.thickness / NM, "dk": d.epsilon_r, "tand": d.loss_tangent,
+                 "material": d.material_name} for d in l.dielectric.layers]})
+        elif l.type == bp.BSLT_SOLDERMASK and l.soldermask is not None:
+            m = l.soldermask
+            out.append({"kind": "mask", "layer": canonical_name(l.layer), "t": m.thickness / NM,
+                        "dk": m.epsilon_r, "tand": m.loss_tangent})
+    return out, st.finish.type_name
+
+
+def write_stackup(board, sid: str) -> list:
+    """Write the library stackup sid into the board: Board Setup > Physical Stackup.
+
+    The IPC API of KiCad 10.0 cannot write a stackup (see wb_stackup). So: save the board, replace
+    the (stackup ...) block of the file, and let KiCad load the file again. A copy of the file as
+    it was goes to the temporary folder. Returns the report lines.
+    """
+    import wb_stackup
+    board.save()
+    path = os.path.join(board.get_project().path, board.name)
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    new, report = wb_stackup.rewrite(text, sid)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    backup = os.path.join(tempfile.gettempdir(), f"{stem}-before-{sid}-{time.strftime('%Y%m%d-%H%M%S')}.kicad_pcb")
+    with open(backup, "w", encoding="utf-8") as f:
+        f.write(text)
+    tmp = path + ".wb-tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(new)
+    os.replace(tmp, path)
+    board.revert()
+    # What KiCad loaded must be what the library says.
+    stack, _finish = read_stackup(board)
+    got = [("copper", l["t"]) if l["kind"] == "copper" else ("dielectric", sum(s["t"] for s in l["sub"]))
+           for l in stack if l["kind"] in ("copper", "dielectric")]
+    want = wb_stackup.expected(sid)
+    if len(got) != len(want) or any(a[0] != b[0] or abs(a[1] - b[1]) > 1e-5 for a, b in zip(got, want)):
+        raise RuntimeError(f"KiCad loaded a different stackup than {sid}. The board file before the "
+                           f"change is {backup}")
+    return report + [f"KiCad loaded the stackup. The board file before the change: {backup}"]
 
 
 def read_areas(board) -> list[Area]:
@@ -97,6 +155,10 @@ def read_areas(board) -> list[Area]:
                 line_nets = _class_nets(board)
             params["_nets"] = line_nets.get(params["class"], [])
             sig += _line_key(board, params["_nets"], groups)
+            # The other line areas of the class decide where this line ends and the priority of
+            # its zones: a change of one of them redraws this one too.
+            sig += "".join(sorted(_outline_key(o) for o in zones if o.id.value != z.id.value
+                                  and o.is_rule_area() and _line_class(o.name) == params["class"]))
         if kind in NEAR_KINDS:
             parts, route = near.key(z)
             sig += parts
@@ -373,6 +435,15 @@ def drop_items(text: str, ids: set) -> str:
     return "".join(out)
 
 
+def _line_class(name: str):
+    """The net class of an enabled line area name, or None."""
+    try:
+        kind, p = wb_areas.parameters(name)
+    except wb_areas.AreaError:
+        return None
+    return p["class"] if kind == "line" and p["enabled"] else None
+
+
 def compute(pcb, areas):
     """{area id: (vias, zones, info, tracks)} for the drawing areas, on the pcbnew board."""
     import wb_edge
@@ -394,7 +465,15 @@ def compute(pcb, areas):
             vias, zones, n = wb_edge.compute_strip(pcb, a.params, outline, keep_mask)
             out[a.id] = (vias, zones, n, [])
         elif a.kind == "line":
-            out[a.id] = wb_line.compute_line(pcb, a.params, outline, a.params.get("_nets", []))
+            nets = a.params.get("_nets", [])
+            others = [z.Outline().CloneDropTriangulation() for z in pcb.Zones()
+                      if z.GetIsRuleArea() and z.m_Uuid.AsString() != a.id
+                      and _line_class(z.GetZoneName()) == a.params["class"]]
+            out[a.id] = res = wb_line.compute_line(pcb, a.params, outline, nets, others)
+            n = wb_line.shared_tracks(pcb, a.params, outline, others, nets)
+            if n:
+                res[2].append(f"{n} track(s) of this line lie in another line area of {a.params['class']} too: "
+                              f"both areas draw them. Move an area off them, or disable one.")
         else:
             vias, zones, n = wb_pour.compute_pour(pcb, a.params, outline)
             out[a.id] = (vias, zones, n, [])
@@ -670,6 +749,7 @@ def outlines_from_selection(board, kind: str) -> list:
     edge: a band along the selected Edge.Cuts shapes, or along the whole board outline when
     none is selected. The band reaches EDGE_REACH_MM outside the edge and past the strip inside.
     keepmask: the courtyards of the selected footprints.
+    linesel: a narrow outline over the selected tracks (wb_line.selection_area).
     """
     import pcbnew
     import wb_edge
@@ -694,6 +774,16 @@ def outlines_from_selection(board, kind: str) -> list:
         for i in range(poly.OutlineCount()):
             outer.AddOutline(poly.COutline(i))
         poly = outer
+    elif kind == "linesel":
+        import wb_line
+        tracks = [t for t in pcb.GetTracks() if t.m_Uuid.AsString() in ids
+                  and t.Type() in (pcbnew.PCB_TRACE_T, pcbnew.PCB_ARC_T)]
+        if not tracks:
+            raise ValueError("Select the guide tracks of the line, then click again.")
+        out = wb_line.selection_rings(tracks)
+        if not out:
+            raise ValueError("The selection gives no area.")
+        return out
     elif kind == "keepmask":
         fps = [f for f in pcb.GetFootprints() if f.m_Uuid.AsString() in ids]
         if not fps:
@@ -758,6 +848,33 @@ def class_of_selection(board) -> str:
         raise ValueError(f"The selection is in the net classes {sorted(classes) or ['Default']}. "
                          f"Select tracks of one class, which the schematic sets.")
     return classes.pop()
+
+
+def line_area_name(board, on_selection: bool) -> str:
+    """The name of a new line area: the net class of the selection. An area on the selection of
+    tracks wider than a guide gets copper=tracks: the designer routed the line itself."""
+    name = f"{wb_areas.PREFIX}line class={class_of_selection(board)}"
+    if on_selection:
+        _, p = wb_areas.parameters(name, board_defaults(board))
+        widths = [i.width for i in board.get_selection() if isinstance(i, (Track, ArcTrack))]
+        if widths and min(widths) > round(p["guide_max"] * NM):
+            name += " copper=tracks"
+    return name
+
+
+def line_conflicts(names, defaults=None) -> dict:
+    """{net class: [(w, gap), ...]} for each class whose enabled line areas ask for more than one
+    width or gap. The net class and the rule file hold one value per class, so the panel writes
+    neither for such a class."""
+    seen = {}
+    for n in names:
+        try:
+            kind, p = wb_areas.parameters(n, defaults)
+        except wb_areas.AreaError:
+            continue
+        if kind == "line" and p["enabled"]:
+            seen.setdefault(p["class"], set()).add((p["w"], p["gap"]))
+    return {c: sorted(v) for c, v in seen.items() if len(v) > 1}
 
 
 def create_areas(board, name: str, polygons: list) -> list:
@@ -890,8 +1007,18 @@ def write_line_rules(path: str, p: dict) -> bool:
 
 
 def apply_line_rules(board, area: Area) -> list:
-    """Set the net class and the rule file of a line area. Returns the lines for the log."""
+    """Set the net class and the rule file of a line area. Returns the lines for the log.
+
+    Two enabled line areas of one class with a different w or gap would overwrite each other's
+    values at each redraw. The panel then writes nothing for that class and says so."""
     p = area.params
+    names = [z.name for z in board.get_zones() if z.is_rule_area() and wb_areas.is_area_name(z.name)]
+    clash = line_conflicts(names, board_defaults(board)).get(p["class"])
+    if clash:
+        vals = ", ".join(f"w={w:g} gap={g:g}" for w, g in clash)
+        return [f"warning: the line areas of {p['class']} ask for {vals}. The net class and "
+                f"{os.path.basename(rules_file(board))} hold one value per class: the panel leaves both "
+                f"as they are. Give every line area of {p['class']} the same w and gap."]
     out = []
     changed = set_net_class(board, p["class"], p["w"], p["gap"])
     if changed:

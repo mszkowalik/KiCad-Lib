@@ -1,5 +1,44 @@
 # Changelog
 
+## 2026-12-12 (Layout Workbench 1.3.0)
+
+- **The panel shows the impedance of a line area** (decision 0122). It solves the line with the
+  field solver of the platform, on your computer and with no connection to Henry, and shows Z0
+  against the new `target` parameter. It solves again 0.5 s after a change, also of a value that
+  you have typed and not applied. A solve takes 2 to 4 s.
+- **New line parameters `target`, `freq` and `stackup`.** `stackup=board` uses Board Setup >
+  Physical Stackup. `stackup=JLC04161H-7628` and the other library ids use the fab stackup of the
+  platform: the panel then gives the platform's number for the same values. These parameters
+  redraw nothing.
+- **Apply stackup to board** writes a library stackup, such as `JLC04161H-7628`, into Board
+  Setup > Physical Stackup. The panel saves the board, writes the file and loads it again, after
+  you confirm. The board keeps its copper finish, colours and silkscreen. The stackup library is
+  Henry's, shipped in the plugin.
+- **A changed choice in the area parameters stays until you click Apply.** Before, the panel set a
+  list field back to the area value within 0.6 s on macOS.
+- **The panel waits up to 15 s for KiCad**, not 2 s. A slow answer stopped the area list.
+- **KiCad installs numpy, scipy, shapely and triangle** with the Workbench on macOS with Apple
+  silicon, Windows x64 and Linux x86_64. On another computer the panel says that it cannot solve.
+
+## 2026-12-12 (Layout Workbench 1.2.0)
+
+- **A line area can hold part of a line** (decision 0121). Select the tracks of a line in the PCB
+  editor and click **Add: Line on selection**: the panel adds a narrow `wb:line` area over them.
+  Give the area its own parameters, for example no fence, and draw the next segments with a second
+  area of the same class.
+- **An area takes a guide when the middle of the guide lies in it.** Before, one end in the area
+  was enough, so a guide next to the area belonged to two areas.
+- **Two areas meet on the mitre line of the joint.** Each area cuts its copper, its solder mask
+  opening, its cut-out and its fence there, and the zones get priority 60 and 61 in turn, so KiCad
+  fills both. At a series part between two areas, the cut runs across the middle of the part. On a
+  copy of the CE Dongle V3.4 board, six areas over the four SC_50 nets gave the same DRC as one
+  area over the whole class.
+- **The area outline no longer cuts the solder mask opening and the fence.** The area only chooses
+  the guides.
+- **Two line areas of one class with a different `w` or `gap`** stop the panel from writing the
+  net class and the `.kicad_dru` block of that class. The log says which areas differ. A guide that
+  two areas of one class take gives a note in the log.
+
 ## 2026-12-11 (Layout Workbench 1.1.0)
 
 - **The Workbench draws controlled-impedance lines** (decision 0120). A `wb:line class=SC_50`

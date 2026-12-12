@@ -240,11 +240,14 @@ def _strip(pts, width, radius=0):
     return out
 
 
-def _to_pad_centre(pts, code, pad_at):
+def _to_pad_centre(pts, code, pad_at, skip=()):
     """A guide may end anywhere in its pad. Extend each end that lies in a pad along its segment,
-    to the point nearest the pad centre: the flat end then has the whole pad to fit in."""
+    to the point nearest the pad centre: the flat end then has the whole pad to fit in. The ends
+    in skip (0 the start, 1 the end) stay."""
     pts = list(pts)
-    for i, j in ((0, 1), (-1, -2)):
+    for side, (i, j) in enumerate(((0, 1), (-1, -2))):
+        if side in skip:
+            continue
         pad = pad_at(pts[i], code)
         if pad is None or len(pts) < 2:
             continue
@@ -348,11 +351,165 @@ def _copper_between(b, top, ref):
     return stack[i + 1:j]
 
 
-def compute_line(b, s, area, nets):
+def _mid(t):
+    """The middle of a track along its length."""
+    if t.Type() == pcbnew.PCB_ARC_T:
+        return t.GetMid()
+    a, c = t.GetStart(), t.GetEnd()
+    return pcbnew.VECTOR2I((a.x + c.x) // 2, (a.y + c.y) // 2)
+
+
+def in_area(t, area):
+    """A track belongs to the area when the middle of its length lies in it. A track that crosses
+    the line between two areas then belongs to one of them, never to both."""
+    return area is None or area.Contains(_mid(t))
+
+
+def _key(v):
+    return (v.x // 1000, v.y // 1000)       # 1 um, as in _chains
+
+
+def _open_ends(tracks):
+    """{(net code, point key): (end, far end, track id)} for each end of a straight track of the
+    area where exactly one other straight track of the same net continues, and the area did not
+    take it.
+
+    tracks is a list of (id, net code, start, end, straight, taken): every candidate track of the
+    class nets on the line layer."""
+    at = {}
+    for tid, code, a, c, straight, taken in tracks:
+        for v, w in ((a, c), (c, a)):
+            at.setdefault((code, _key(v)), []).append((tid, v, w, straight, taken))
+    out = {}
+    for k, ends in at.items():
+        own = [e for e in ends if e[4]]
+        rest = [e for e in ends if not e[4]]
+        if len(own) == 1 and len(rest) == 1 and own[0][3] and rest[0][3]:
+            out[k] = (rest[0][1], rest[0][2], rest[0][0])
+    return out
+
+
+def _turns(cand, area, others):
+    """{(net code, segment key): 0 or 1}: which of two priorities the line zone over a guide gets.
+
+    Two line zones of one net that meet at a joint need different priorities: with the same
+    priority the KiCad DRC reports zones_intersect (KiCad 10.0.8, 2026-12-12). Each area works
+    alone, so each finds the same answer from the whole board: along each chain of guides, from the
+    end with the smaller coordinates, the guides change hands between this area, each other line
+    area of the class (others) and no area. The count of changes before a guide, modulo 2, is its
+    turn. Two pieces that meet at a joint are one change apart."""
+    by_net = {}
+    for _tid, code, a, c, _straight, _taken in cand:
+        by_net.setdefault(code, []).append((a, c))
+    out = {}
+    for code, segs in by_net.items():
+        for pts in _chains(segs):
+            if (pts[0].x, pts[0].y) > (pts[-1].x, pts[-1].y):
+                pts = pts[::-1]
+            last, n = (), -1
+            for a, c in zip(pts, pts[1:]):
+                mid = pcbnew.VECTOR2I((a.x + c.x) // 2, (a.y + c.y) // 2)
+                if area is None or area.Contains(mid):
+                    owner = -1
+                else:
+                    owner = next((i for i, o in enumerate(others) if o.Contains(mid)), None)
+                if owner != last:
+                    n, last = n + 1, owner
+                out[(code, frozenset((_key(a), _key(c))))] = n % 2
+    return out
+
+
+def _beyond(prev, p, q, reach, back=0.0):
+    """The region past the joint p of the chain prev-p and the next track p-q, on the side of q:
+    where the area of the next track draws. Its edge runs through p along the mitre line of the
+    bend, so two areas that meet at p draw up to the same line. The region reaches reach across
+    the line p-q and past q. back moves the edge towards prev. None for a U-turn."""
+    u1, u2 = _unit(prev, p), _unit(p, q)
+    if not u1[2] or not u2[2]:
+        return None
+    mx, my = u1[0] + u2[0], u1[1] + u2[1]
+    n = math.hypot(mx, my)
+    if n < 1e-3:
+        return None
+    mx, my = mx / n, my / n
+    dx, dy = -my, mx
+    ox, oy = p.x - mx * back, p.y - my * back
+    ln = u2[2] + reach + back
+    ex, ey = u2[0] * ln, u2[1] * ln
+    poly = _quad([(ox + dx * reach, oy + dy * reach), (ox + dx * reach + ex, oy + dy * reach + ey),
+                  (ox - dx * reach + ex, oy - dy * reach + ey), (ox - dx * reach, oy - dy * reach)])
+    poly.Simplify()
+    return poly
+
+
+def selection_area(tracks, margin=FM(0.05)):
+    """The outline of a line area for the selected tracks: a rectangle over each straight track,
+    margin wider than the track on each side and with flat ends at the track ends, so that it holds
+    the middle of no track that only touches one of them. An arc gets its own outline, grown by margin."""
+    out = pcbnew.SHAPE_POLY_SET()
+    for t in tracks:
+        if t.Type() == pcbnew.PCB_ARC_T:
+            t.TransformShapeToPolygon(out, t.GetLayer(), int(margin), ERR, pcbnew.ERROR_OUTSIDE)
+            continue
+        a, c = t.GetStart(), t.GetEnd()
+        ux, uy, n = _unit(a, c)
+        if not n:
+            continue
+        h = t.GetWidth() / 2 + margin
+        nx, ny = -uy, ux
+        add(out, _quad([(a.x + nx * h, a.y + ny * h), (c.x + nx * h, c.y + ny * h),
+                        (c.x - nx * h, c.y - ny * h), (a.x - nx * h, a.y - ny * h)]))
+    out.Simplify()
+    return out
+
+
+SEL_TOL = 0.001         # mm: the outline of an area from a selection leaves the exact shape by no more
+SEL_GRID = 0.001        # mm: its corners sit on this grid. The coarse grid of the other areas would
+                        # move a side of this narrow area over the guide.
+
+
+def selection_rings(tracks) -> list:
+    """The polygons of a new line area for the selected tracks, as the panel writes them: a list
+    of [outline, hole, ...], each a list of (x, y) in mm."""
+    from wb_edge import chain
+    from wb_outline import simplify_ring
+    poly = selection_area(tracks)
+    out = []
+    for i in range(poly.OutlineCount()):
+        rings_ = [simplify_ring(chain(poly.COutline(i)), SEL_TOL, SEL_GRID)]
+        rings_ += [simplify_ring(chain(poly.CHole(i, h)), SEL_TOL, SEL_GRID) for h in range(poly.HoleCount(i))]
+        rings_ = [r for r in rings_ if len(r) >= 3]
+        if rings_ and len(rings_[0]) >= 3:
+            out.append(rings_)
+    return out
+
+
+def shared_tracks(b, s, area, others, nets) -> int:
+    """How many tracks of the line that this area takes another area of the class takes too.
+    Both areas then draw them: two line zones over each other, of which KiCad fills one only."""
+    if area is None or not others:
+        return 0
+    codes = {b.FindNet(n).GetNetCode() for n in nets if b.FindNet(n) is not None}
+    layer, guide_max = b.GetLayerID(s["layer"]), FM(s["guide_max"]) + 1
+    n = 0
+    for t in b.GetTracks():
+        if t.Type() not in (pcbnew.PCB_TRACE_T, pcbnew.PCB_ARC_T) or t.GetNetCode() not in codes \
+                or t.GetLayer() != layer:
+            continue
+        if s["copper"] == "zones" and (t.Type() != pcbnew.PCB_TRACE_T or t.GetWidth() > guide_max):
+            continue
+        if in_area(t, area) and any(in_area(t, o) for o in others):
+            n += 1
+    return n
+
+
+def compute_line(b, s, area, nets, others=()):
     """Return (vias, zones, notes, tracks) for one line area.
 
     s holds the parameters, area is a SHAPE_POLY_SET or None, nets are the names of the nets of
-    the net class. A track is (x0, y0, x1, y1, width, layer name, net name) in mm."""
+    the net class. others are the outlines of the other enabled line areas of the class: they
+    decide the priority of a line zone that meets the zone of another area. A track is
+    (x0, y0, x1, y1, width, layer name, net name) in mm."""
     notes = []
     layer, ref = b.GetLayerID(s["layer"]), b.GetLayerID(s["ref"])
     stack = list(b.GetEnabledLayers().CuStack())
@@ -368,21 +525,23 @@ def compute_line(b, s, area, nets):
         return [], [], [f"no net of class {s['class']} on the board"], []
     W, guide_max = FM(s["w"]), FM(s["guide_max"]) + 1
 
-    def inside(pt):
-        return area is None or area.Contains(pt)
-
     if s["copper"] == "tracks":
         return _around_tracks(b, s, area, codes, layer, ref, notes)
-    guides, elsewhere = [], 0
+    guides, elsewhere, cand = [], 0, []
     for t in b.GetTracks():
         if t.Type() != pcbnew.PCB_TRACE_T or t.GetNetCode() not in codes or t.GetWidth() > guide_max:
             continue
-        if not (inside(t.GetStart()) or inside(t.GetEnd())):
+        taken = in_area(t, area)
+        if t.GetLayer() == layer:
+            cand.append((t.m_Uuid.AsString(), t.GetNetCode(), t.GetStart(), t.GetEnd(), True, taken))
+        if not taken:
             continue
         if t.GetLayer() != layer:
             elsewhere += 1
             continue
         guides.append(t)
+    open_at = _open_ends(cand)
+    turn = _turns(cand, area, others)
     if elsewhere:
         notes.append(f"{elsewhere} guide track(s) on another layer than {s['layer']}: skipped")
     if not guides:
@@ -400,7 +559,7 @@ def compute_line(b, s, area, nets):
     # 0402 pad. A pad narrower than neck_pad gets a neck: a plain track as wide as the pad, from
     # the pad to the first bend of the guide at least neck_len from the pad edge. This is the
     # V3.4 feed to U1.1 (the board, 2026-12-10): a 0.2 mm track over 0.83 mm, then 0.65 mm.
-    tracks, zones, used_pads = [], [], {}
+    tracks, zones, used_pads, joints_all = [], [], {}, []
     copper = pcbnew.SHAPE_POLY_SET()        # the line copper: tracks and the pads it ends on
     full = pcbnew.SHAPE_POLY_SET()          # the tracks at full width only: the mask opening
     neck_cu = pcbnew.SHAPE_POLY_SET()       # the necks
@@ -410,7 +569,19 @@ def compute_line(b, s, area, nets):
         by_net.setdefault(t.GetNetCode(), []).append((t.GetStart(), t.GetEnd()))
     for code, segs in by_net.items():
         for pts in _chains(segs):
-            pts = _to_pad_centre(pts, code, pad_at)
+            prio = LINE_PRIORITY + turn.get((code, frozenset((_key(pts[0]), _key(pts[1])))), 0)
+            # A chain end where a guide that the area did not take continues is a joint: the
+            # chain runs on over that guide, and is cut on the mitre line at the joint below.
+            joints = {}                 # side: (the point before the joint, the joint, the far end)
+            for side, (i, j) in enumerate(((0, 1), (-1, -2))):
+                o = open_at.get((code, _key(pts[i])))
+                if o is not None and len(pts) >= 2:
+                    joints[side] = (pts[j], pts[i], o[1])
+            pts = _to_pad_centre(pts, code, pad_at, skip=joints)
+            if 0 in joints:
+                pts = [joints[0][2]] + pts
+            if 1 in joints:
+                pts = pts + [joints[1][2]]
             cum = _cum(pts)
             total = cum[-1]
             if total == 0:
@@ -422,6 +593,8 @@ def compute_line(b, s, area, nets):
             chain_cu = pcbnew.SHAPE_POLY_SET()      # all the copper of this chain: one zone
             anchors = []                # (pad, d0, d1, width): the chain inside an end pad
             for side, p in enumerate((pts[0], pts[-1])):
+                if side in joints:
+                    continue
                 pad = pad_at(p, code)
                 if pad is None:
                     continue
@@ -507,12 +680,17 @@ def compute_line(b, s, area, nets):
             # One zone for the whole chain: separate zones leave slivers where they meet, because
             # the zone filler rounds every corner by half the minimum thickness.
             chain_cu.Simplify()
-            add(copper, chain_cu)
+            add(copper, chain_cu.CloneDropTriangulation())      # the surroundings see past a joint
+            for joint in joints.values():
+                joints_all.append(joint)
+                past = _beyond(*joint, 2 * W + radius)
+                if past is not None:
+                    chain_cu.BooleanSubtract(past)
             for piece in pieces(chain_cu):
-                zones.append(("LINE_CU", codes[code], [s["layer"]], LINE_PRIORITY, rings(piece, 0.001),
+                zones.append(("LINE_CU", codes[code], [s["layer"]], prio, rings(piece, 0.001),
                               {"clearance": s["gap"], "min_thickness": 0.05}))
-    return _surround(b, s, area, codes, layer, ref, notes, zones, used_pads, line_pads, copper, full,
-                     neck_cu, tracks)
+    return _surround(b, s, codes, layer, ref, notes, zones, used_pads, line_pads, copper, full,
+                     neck_cu, tracks, joints_all)
 
 
 def _around_tracks(b, s, area, codes, layer, ref, notes):
@@ -523,16 +701,30 @@ def _around_tracks(b, s, area, codes, layer, ref, notes):
     copper, full, neck_cu = pcbnew.SHAPE_POLY_SET(), pcbnew.SHAPE_POLY_SET(), pcbnew.SHAPE_POLY_SET()
     line_pads = [p for p in b.GetPads() if p.GetNetCode() in codes and p.IsOnLayer(layer)]
     used_pads, n, elsewhere, fixes = {}, 0, 0, []
-    mine = []
+    mine, cand, by_id = [], [], {}
     for t in b.GetTracks():
         if t.Type() not in (pcbnew.PCB_TRACE_T, pcbnew.PCB_ARC_T) or t.GetNetCode() not in codes:
             continue
-        if area is not None and not (area.Contains(t.GetStart()) or area.Contains(t.GetEnd())):
+        taken = in_area(t, area)
+        if t.GetLayer() == layer:
+            by_id[t.m_Uuid.AsString()] = t
+            cand.append((t.m_Uuid.AsString(), t.GetNetCode(), t.GetStart(), t.GetEnd(),
+                         t.Type() == pcbnew.PCB_TRACE_T, taken))
+        if not taken:
             continue
         if t.GetLayer() != layer:
             elsewhere += 1
             continue
         mine.append(t)
+    # A track end where a track that the area did not take continues is a joint: the mask, the
+    # cut-out and the fence see that track too, and stop on the mitre line at the joint.
+    joints, beyond = [], []
+    for (code, k), (p, q, tid) in _open_ends(cand).items():
+        own = next(t for t in mine if t.GetNetCode() == code and k in (_key(t.GetStart()), _key(t.GetEnd())))
+        prev = own.GetEnd() if _key(own.GetStart()) == k else own.GetStart()
+        joints.append((prev, p, q))
+        beyond.append(by_id[tid])
+    past = {t.m_Uuid.AsString() for t in beyond}
     key = lambda v: (v.x // 1000, v.y // 1000)          # noqa: E731  1 um
     ends = {}                                   # {point: [(track, end index)]} of the class nets
     for t in b.GetTracks():
@@ -569,14 +761,16 @@ def _around_tracks(b, s, area, codes, layer, ref, notes):
             if new != here:
                 (target.SetStart if j == 0 else target.SetEnd)(new)
                 fixes.append((target.m_Uuid.AsString(), j, mm(new.x), mm(new.y)))
-    for t in mine:
+    for t in mine + beyond:
         if t.m_Uuid.AsString() in gone:
             continue
-        n += 1
+        n += t.m_Uuid.AsString() not in past
         shape = pcbnew.SHAPE_POLY_SET()
         t.TransformShapeToPolygon(shape, layer, 0, ERR, pcbnew.ERROR_OUTSIDE)
         add(copper, shape)
         add(full if t.GetWidth() >= 0.9 * W else neck_cu, shape)
+        if t.m_Uuid.AsString() in past:
+            continue
         for end in (t.GetStart(), t.GetEnd()):
             for p in line_pads:
                 if p.GetNetCode() == t.GetNetCode() and p.HitTest(end):
@@ -588,8 +782,8 @@ def _around_tracks(b, s, area, codes, layer, ref, notes):
     moved = sum(1 for f in fixes if f[1] is not None)
     notes.insert(0, f"copper=tracks: {n} line tracks, {moved} track ends moved into their pads, "
                     f"{len(fixes) - moved} stub tracks removed")
-    return _surround(b, s, area, codes, layer, ref, notes, [], used_pads, line_pads, copper, full,
-                     neck_cu, []) + (fixes,)
+    return _surround(b, s, codes, layer, ref, notes, [], used_pads, line_pads, copper, full,
+                     neck_cu, [], joints) + (fixes,)
 
 
 def _end_in_pad(t, i, pad, layer):
@@ -616,11 +810,38 @@ def _end_in_pad(t, i, pad, layer):
     return None
 
 
-def _surround(b, s, area, codes, layer, ref, notes, zones, used_pads, line_pads, copper, full,
-              neck_cu, tracks):
-    """The mask opening, the cut-out, the series keepouts and the via fence around the line copper."""
+def _surround(b, s, codes, layer, ref, notes, zones, used_pads, line_pads, copper, full,
+              neck_cu, tracks, joints=()):
+    """The mask opening, the cut-out, the series keepouts and the via fence around the line copper.
+
+    copper and full hold the line past each joint too, so these items have the shape that one area
+    over the whole line gives them. They then stop on the mitre line of each joint: the area of the
+    next track draws the rest, up to the same line. A series part gets a keepout only from an area
+    whose line ends on one of its pads, and up to the middle of the part when the line on its other
+    pad is not this area's."""
     W = FM(s["w"])
-    series = _series_parts(b, line_pads, layer)
+    reach = FM(s["w"] + 2 * s["gap"] + s["mask_exp"] + s["fence_dist"] + s["via_d"] + s["cut_w"] + 1)
+    used = {p.GetParentFootprint().GetReference() for p in used_pads.values()}
+    series = {r: h for r, h in _series_parts(b, line_pads, layer).items() if r in used}
+    # A series part with a pad that this area's line does not end on is a joint too: the area of
+    # the line on that pad draws the other half of the keepout, the cut-out and the fence. The
+    # cut runs across the middle between the two pads.
+    joints = list(joints)
+    for part in series:
+        pads_ = [p for p in line_pads if p.GetParentFootprint().GetReference() == part]
+        mine = [p for p in pads_ if p.m_Uuid.AsString() in used_pads]
+        for v in pads_:
+            if v.m_Uuid.AsString() in used_pads:
+                continue
+            c = v.GetPosition()
+            u = min(mine, key=lambda p: (p.GetPosition() - c).EuclideanNorm()).GetPosition()
+            joints.append((u, pcbnew.VECTOR2I((u.x + c.x) // 2, (u.y + c.y) // 2), c))
+    past = pcbnew.SHAPE_POLY_SET()          # the side of the next area at each joint
+    for j in joints:
+        q = _beyond(*j, reach)
+        if q is not None:
+            add(past, q)
+    past.Simplify()
     line_cu = copper.CloneDropTriangulation()       # the keepouts must not cut the line zones
     line_cu.Simplify()
     for hull in series.values():
@@ -628,6 +849,8 @@ def _surround(b, s, area, codes, layer, ref, notes, zones, used_pads, line_pads,
         keep = hull.CloneDropTriangulation()
         if line_cu.OutlineCount():
             keep.BooleanSubtract(line_cu)
+        if past.OutlineCount():
+            keep.BooleanSubtract(past)
         for piece in pieces(keep):
             zones.append(("LINE_SERIES", None, [s["layer"]], 0, rings(piece, 0.005), {"keepout": ("copper", "vias")}))
     body = copper.CloneDropTriangulation()          # without the end pads: the path of the fence
@@ -656,12 +879,17 @@ def _surround(b, s, area, codes, layer, ref, notes, zones, used_pads, line_pads,
                     p.TransformShapeToPolygon(keep, layer, FM(s["pad_keep"]), ERR, pcbnew.ERROR_OUTSIDE)
             keep.Simplify()
             m.BooleanSubtract(keep)
-            if area is not None:
-                m.BooleanIntersection(area)
             m = opened(m, 0.1)
             for p in pieces(m):
-                if p.Area() >= W * (W + 2 * FM(s["gap"])):      # no slivers
-                    zones.append(("LINE_MASK", None, [side + ".Mask"], 0, rings(p, 0.005)))
+                if p.Area() < W * (W + 2 * FM(s["gap"])):       # no slivers
+                    continue
+                # Cut at a joint after the sliver test: the piece of the next area is the rest of
+                # the same opening, and together they pass the test as one area does.
+                if past.OutlineCount():
+                    p.BooleanSubtract(past)
+                for q in pieces(p):
+                    if q.Area() >= FM(0.01) ** 2:
+                        zones.append(("LINE_MASK", None, [side + ".Mask"], 0, rings(q, 0.005)))
 
     # The cut-out on the copper layers between the line and its reference.
     between = _copper_between(b, layer, ref)
@@ -669,6 +897,8 @@ def _surround(b, s, area, codes, layer, ref, notes, zones, used_pads, line_pads,
         grow = {"coplanar": s["gap"], "fence": s["gap"] + s["fence_dist"],
                 "width": max(s["cut_w"] / 2 - s["w"] / 2, 0.0)}[s["cut"]]
         cut = grown(copper, grow) if grow > 0 else copper.CloneDropTriangulation()
+        if past.OutlineCount():
+            cut.BooleanSubtract(past)
         for p in pieces(cut):
             zones.append(("LINE_CUT", None, [b.GetLayerName(l) for l in between], 0, rings(p, 0.005),
                           {"keepout": True}))
@@ -677,28 +907,31 @@ def _surround(b, s, area, codes, layer, ref, notes, zones, used_pads, line_pads,
     # This reads the fill of the last redraw: the outline of a zone says nothing, because a
     # zone of higher priority can cover it.
     under = 0.0
+    mine = copper.CloneDropTriangulation()
+    if past.OutlineCount():
+        mine.BooleanSubtract(past)
     for z in b.Zones():
         if z.GetIsRuleArea() or not z.IsOnLayer(ref):
             continue
         o = z.GetFilledPolysList(ref).CloneDropTriangulation()
-        o.BooleanIntersection(copper)
+        o.BooleanIntersection(mine)
         if o.Area() <= 0:
             continue
         if z.GetNetname() == s["net"]:
             under += o.Area()
         else:
             notes.append(f"{s['ref']} under the line holds {z.GetNetname()} copper, not {s['net']}")
-    if under < 0.95 * copper.Area():
-        notes.append(f"{s['ref']} has {s['net']} copper under {100 * under / copper.Area():.0f} % "
+    if under < 0.95 * mine.Area():
+        notes.append(f"{s['ref']} has {s['net']} copper under {100 * under / mine.Area():.0f} % "
                      f"of the line only (the fill of the last redraw)")
 
     vias = []
     if s["type"] == "cpw" and s["fence"] == "on":
-        vias = _fence(b, s, area, body, copper, codes, notes)
+        vias = _fence(b, s, body, copper, codes, notes, joints, past, reach)
     return vias, zones, notes, tracks
 
 
-def _fence(b, s, area, body, copper, codes, notes):
+def _fence(b, s, body, copper, codes, notes, joints=(), past=None, reach=0):
     via_r = s["via_d"] / 2
     gnd = b.FindNet(s["net"])
     gnd = gnd.GetNetCode() if gnd is not None else -1
@@ -754,13 +987,17 @@ def _fence(b, s, area, body, copper, codes, notes):
         inner.Deflate(FM(0.3 + via_r), ROUND, ERR)
         out.BooleanSubtract(inner)
         add(keep, out)
-    if area is not None:
-        box = b.GetBoardEdgesBoundingBox()
-        out = rect(box.GetLeft() - FM(10), box.GetTop() - FM(10), box.GetRight() + FM(10), box.GetBottom() + FM(10))
-        out.BooleanSubtract(area)
-        add(keep, out)
+    # At a joint, no via within half the minimum via gap of the mitre line: the fence of the next
+    # area keeps the same distance on its side, so the two fences meet at least min_gap apart.
+    # Half the pitch left gaps of 1.5 mm beside the series parts of the CE Dongle V3.4 board.
+    for j in joints:
+        q = _beyond(*j, reach, back=FM(s["via_min_gap"] / 2))
+        if q is not None:
+            add(keep, q)
     keep.Simplify()
     path = grown(body, s["gap"] + s["fence_dist"] + via_r)
+    if past is not None and past.OutlineCount():
+        path.BooleanSubtract(past)
     kept, n_free = place_vias(path, keep, s)
     if not kept:
         notes.append("no room for a fence via")

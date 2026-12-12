@@ -61,8 +61,10 @@ def run_case(case):
     """Run one case. Returns the normalised result.
 
     board: the fixture file. name: the area name, with its parameters. area: the rule area whose
-    outline the generator uses, or box: [x0, y0, x1, y1] in mm in its place. clip: a box that cuts
-    the area outline. nets: the nets of the line class, for wb:line."""
+    outline the generator uses, or box: [x0, y0, x1, y1] in mm in its place, or guides: the first
+    characters of the uuids of the selected tracks, for the outline that "Line on selection" makes
+    of them. clip: a box that cuts the area outline. nets: the nets of the line class, for wb:line.
+    others: the other line areas of the class, each as the guides it was made from."""
     import wb_areas
     import wb_edge
     import wb_line
@@ -73,6 +75,8 @@ def run_case(case):
         if len(zone) != 1:
             raise AssertionError(f"{case['board']} has {len(zone)} rule areas named {case['area']!r}")
         outline = zone[0].Outline().CloneDropTriangulation()
+    elif "guides" in case:
+        outline = selection_outline(b, case["guides"])
     else:
         outline = box(case["box"])
     if "clip" in case:
@@ -82,7 +86,8 @@ def run_case(case):
     kind, p = wb_areas.parameters(case["name"], wb_areas.board_defaults(user1))
     tracks, fixes, notes = [], [], []
     if kind == "line":
-        res = wb_line.compute_line(b, p, outline, case["nets"])
+        others = [selection_outline(b, g) for g in case.get("others", [])]
+        res = wb_line.compute_line(b, p, outline, case["nets"], others)
         vias, zones, notes, tracks = res[:4]
         fixes = res[4] if len(res) > 4 else []
     elif kind == "edge":
@@ -110,7 +115,7 @@ def run_case(case):
             if not touch.OutlineCount():
                 continue
             name = f"{pad.GetParentFootprint().GetReference()}.{pad.GetNumber()}"
-            for k, w in enumerate(entry_widths(b, p, pad, poly, cu, layer)):
+            for k, w in enumerate(entry_widths(b, p, pad, poly, cu, layer, outline)):
                 entries[f"{name}#{k}"] = w
             poly.BooleanIntersection(cu)
             pads[name] = round(poly.Area() / 1e12, 4)
@@ -138,16 +143,18 @@ def run_case(case):
     }
 
 
-def entry_widths(b, p, pad, poly, cu, layer):
-    """[(copper width, wanted width)] in mm where a guide track leaves the pad: the copper
-    measured across the guide, 2 um outside the pad outline and 2 um inside it."""
+def entry_widths(b, p, pad, poly, cu, layer, area=None):
+    """[(copper width, wanted width)] in mm where a guide track of the area leaves the pad: the
+    copper measured across the guide, 2 um outside the pad outline and 2 um inside it. A guide that
+    another area takes draws its copper there, not this area."""
     import math
+    import wb_line
     FM = pcbnew.FromMM
     out = []
     w = FM(p["w"])
     for t in b.GetTracks():
         if t.GetClass() != "PCB_TRACK" or t.GetNetCode() != pad.GetNetCode() or t.GetLayer() != layer \
-                or t.GetWidth() > FM(p["guide_max"]):
+                or t.GetWidth() > FM(p["guide_max"]) or not wb_line.in_area(t, area):
             continue
         for a, c in ((t.GetStart(), t.GetEnd()), (t.GetEnd(), t.GetStart())):
             if not poly.Contains(a) or poly.Contains(c):
@@ -179,6 +186,15 @@ def entry_widths(b, p, pad, poly, cu, layer):
                 pw = max(pw, (max(proj) - min(proj)) / 1e6)
             out.append((round(min(across), 4), round(min(w / 1e6, pw), 4)))
     return sorted(out)
+
+
+def selection_outline(b, prefixes):
+    """The outline of a line area on the selected tracks, as the panel makes it."""
+    import wb_line
+    tracks = [t for t in b.GetTracks() if any(t.m_Uuid.AsString().startswith(p) for p in prefixes)]
+    if len(tracks) != len(prefixes):
+        raise AssertionError(f"{len(prefixes)} track uuids match {len(tracks)} tracks")
+    return union(wb_line.selection_rings(tracks))
 
 
 def box(mm4):
@@ -274,6 +290,65 @@ class Golden(unittest.TestCase):
         self.assertEqual(got["tracks"], want["tracks"], f"{c}: tracks")
         self.assertEqual(got["fixes"], want["fixes"], f"{c}: track fixes")
         self.assertEqual(got["notes"], want["notes"], f"{c}: notes")
+
+
+# Two "Line on selection" areas that split one line, and the case of one area over the whole line,
+# or two areas on two nets that a series part joins.
+SPLITS = (("line_zones_45", "line_sel_zones_a", "line_sel_zones_b"),
+          ("line_zones_round", "line_sel_round_a", "line_sel_round_b"),
+          ("line_tracks", "line_sel_tracks_a", "line_sel_tracks_b"),
+          (None, "line_sel_zones_a", "line_sel_zones_ant_main"))      # two nets, joined by R46
+SPLIT_NET = "Net-(J11-In)"
+SPLIT_BOX = [141.5, 50, 160, 57.3]      # the line of SPLIT_NET, away from the other lines
+SPLIT_TOL = 1e-3    # mm2: the two areas draw the copper of one area, up to the polygon steps of an arc
+
+
+def _group(result, name, net=None):
+    return [rings for key, g in result["zones"].items() for rings in g["zones"]
+            if key.split("|")[0] == name and (net is None or key.split("|")[1] == net)]
+
+
+@unittest.skipIf(pcbnew is None, "needs the Python that ships with KiCad (pcbnew)")
+class Split(unittest.TestCase):
+    """Where two areas meet on a line, they draw what one area over the whole line draws: no
+    copper twice, no gap, no mask or cut-out twice, and the fences meet at the pitch."""
+
+    def test_two_areas_draw_one_line(self):
+        import math
+        import wb_areas
+        cases = {c["case"]: c for c in load_cases()}
+        for whole, a, b in SPLITS:
+            with self.subTest(whole or b):
+                ra, rb = run_case(cases[a]), run_case(cases[b])
+                w = run_case(cases[whole]) if whole else None
+                for name in ("LINE_CU", "LINE_MASK", "LINE_CUT", "LINE_SERIES"):
+                    net = SPLIT_NET if name == "LINE_CU" else None
+                    za, zb = _group(ra, name, net), _group(rb, name, net)
+                    if za and zb:
+                        both = union(za)
+                        both.BooleanIntersection(union(zb))
+                        self.assertLess(both.Area() / 1e12, AREA_TOL, f"{a}+{b}: {name} drawn twice")
+                    if name != "LINE_CU" or not za or w is None:
+                        continue
+                    clip = box(SPLIT_BOX)
+                    one, two = union(_group(w, name, net)), union(za + zb)
+                    one.BooleanIntersection(clip)
+                    two.BooleanIntersection(clip)
+                    d1, d2 = one.CloneDropTriangulation(), two.CloneDropTriangulation()
+                    d1.BooleanSubtract(two)
+                    d2.BooleanSubtract(one)
+                    self.assertLess((d1.Area() + d2.Area()) / 1e12, SPLIT_TOL, f"{a}+{b}: the line copper "
+                                    f"is not the copper of {whole}")
+                pa = {k: g["priority"] for k, g in ra["zones"].items() if k.startswith("LINE_CU|")}
+                pb = {k: g["priority"] for k, g in rb["zones"].items() if k.startswith("LINE_CU|")}
+                for k in set(pa) & set(pb):
+                    self.assertFalse(set(pa[k]) & set(pb[k]), f"{a}+{b}: {k}: two line zones that meet "
+                                                              f"have one priority, {pa[k]} and {pb[k]}")
+                gap = wb_areas.LINE_DEFAULTS["via_min_gap"]
+                for p in ra["vias"]:
+                    for q in rb["vias"]:
+                        self.assertGreaterEqual(math.hypot(p[0] - q[0], p[1] - q[1]), gap - VIA_TOL,
+                                                f"{a}+{b}: fence vias {p} and {q} too close")
 
 
 def _add_cases():
