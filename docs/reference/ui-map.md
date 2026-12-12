@@ -2,7 +2,7 @@
 
 Read this page before you add a screen, a tab, a button or an API route. It holds
 the structure of the UI and the logic of its screens. The look of a screen is in
-[web/CLAUDE.md](../../web/CLAUDE.md). The reasoning is in decision
+[web/AGENTS.md](../../web/AGENTS.md). The reasoning is in decision
 [0103](../decisions/0103-a-job-is-a-section-and-a-batch-is-a-board.md).
 
 ## The map
@@ -68,7 +68,7 @@ has few jobs.
 7. **A write tells how to undo it.** It names the write batch on History → Write
    batches.
 8. **Every delete asks first**, and it names what goes. Rules are in
-   [components/CLAUDE.md](../../web/src/components/CLAUDE.md).
+   [web-ui.md](web-ui.md).
 9. **A scanner never meets a dialog.** It types a code and Enter, and a dialog would
    lose the next code. A wrong code is a row and a sound. The box keeps the focus.
 10. **A batch is a board.** A step is a field, and the order of the fields is the order
@@ -77,7 +77,7 @@ has few jobs.
     person starts the work there.
 12. **A money figure has one currency by kind.** A total is PLN, a component's unit
     price is USD, and an invoice is in its own currency. Rules are in
-    [web/CLAUDE.md](../../web/CLAUDE.md).
+    [web/AGENTS.md](../../web/AGENTS.md).
 13. **Time is stored in UTC and shown in local time.** Use `localWhen`, `localDate` and
     `localTime` from `format.ts`. Never slice an ISO string for display: that prints UTC.
 14. **The screen uses the job's word.** A batch, a procedure, a device. Not run,

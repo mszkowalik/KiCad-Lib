@@ -142,7 +142,7 @@ _PLUGIN_SRC = Path(__file__).parent / "pcm_plugin"
 _SIMILAR_SRC = Path(__file__).parent / "select_similar_plugin"
 # In the folder for people and agents, not for KiCad. tests/ is a folder and
 # never ships; icon-pcm.png ships as the package icon, not as a plugin file.
-_SIMILAR_NOT_SHIPPED = {"README.md", "CLAUDE.md", "icon-pcm.png"}
+_SIMILAR_NOT_SHIPPED = {"README.md", "AGENTS.md", "CLAUDE.md", "icon-pcm.png"}
 _WORKBENCH_SRC = Path(__file__).parent / "workbench_plugin"
 _WORKBENCH_NOT_SHIPPED = _SIMILAR_NOT_SHIPPED  # tests/ and tools/ are folders: never shipped
 # The Workbench also ships the field solver package, so that a line area solves on the user's
@@ -151,7 +151,7 @@ _FIELDSOLVER_SRC = Path(__file__).parent / "fieldsolver"
 # The same for the sync plugin. Until 2026-11-01 its CLAUDE.md went into every
 # user's KiCad plugins folder, and each edit of that document rebuilt the
 # repository under an unchanged plugin version.
-_PLUGIN_NOT_SHIPPED = {"README.md", "CLAUDE.md"}
+_PLUGIN_NOT_SHIPPED = {"README.md", "AGENTS.md", "CLAUDE.md"}
 
 _lock = threading.Lock()
 

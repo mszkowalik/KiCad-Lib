@@ -14,7 +14,6 @@ at today's rate. A sum over batches is taken on the server, because each batch h
 own rate: `orders.product_stock`, `order_economics` and the shelf give `*_pln` fields.
 A `run.overrides` price names its `currency`, and one with none is USD.
 
-The wider design is in [docs/production-costs/design.md](../production-costs/design.md).
 Stock is kept per company once `stock_per_company` is on; how every replay and
 guard reads one company's stock is in [companies.md](companies.md).
 
@@ -233,9 +232,8 @@ guard reads one company's stock is in [companies.md](companies.md).
     shelf figure; `run_stock` reports `devices_missing` and `product_stock`
     reports `missing`, so it is never invisible. A new stock query has to
     exclude it on purpose. Never file a unit you cannot find as `disposed`:
-    that claims it was destroyed, and nothing can ship a disposed unit. The
-    2026-10-02 count that needed this is
-    [stock-count-2026-10.md](stock-count-2026-10.md).
+    that claims it was destroyed, and nothing can ship a disposed unit
+    (decision [0057](../decisions/0057-a-device-the-count-cannot-find-is-missing.md)).
   - **The flasher writes `produced` on the first PASS in a batch**
     (`engine.py` → `mark_produced`, idempotent; never on a draft run). Legacy
     devices are linked with `POST /api/runs/{id}/produced`.

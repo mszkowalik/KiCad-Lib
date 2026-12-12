@@ -2,14 +2,16 @@
 """Check the agent instruction files against the rules they state.
 
 The rules live in docs/reference/writing-instruction-files.md. This script
-enforces the three that a machine can decide:
+enforces the checks that a machine can decide:
 
-  1. Every CLAUDE.md stays under the line budget (200 lines, warn above).
-  2. Every relative markdown link resolves to a real file.
-  3. No CLAUDE.md uses an @path import, which loads at launch and defeats
+  1. Every AGENTS.md stays under the line budget (200 lines, warn above).
+  2. Every AGENTS.md has a sibling CLAUDE.md symlink pointing to AGENTS.md,
+     and no standalone non-symlink CLAUDE.md exists.
+  3. Every relative markdown link resolves to a real file.
+  4. No AGENTS.md uses an @path import, which loads at launch and defeats
      the per-directory split.
 
-It also refuses a CLAUDE.md over the size at which Claude Code warns about a
+It also refuses an AGENTS.md over the size at which Claude Code warns about a
 large memory file (~40,000 characters), and reports a heading that repeats its
 own file title, which is what a careless move leaves behind.
 
@@ -46,10 +48,22 @@ def main() -> int:
     errors: list[str] = []
     warnings: list[str] = []
 
+    agents_files = sorted(walk(".", name="AGENTS.md"))
     claude_files = sorted(walk(".", name="CLAUDE.md"))
     reference = sorted(walk("docs/reference", suffix=".md"))
 
     for path in claude_files:
+        if not os.path.islink(path) or os.readlink(path) != "AGENTS.md":
+            errors.append(
+                f"{path}: CLAUDE.md must be a symlink to AGENTS.md, not a standalone file."
+            )
+
+    for path in agents_files:
+        sibling = os.path.join(os.path.dirname(path), "CLAUDE.md")
+        if not os.path.islink(sibling) or os.readlink(sibling) != "AGENTS.md":
+            errors.append(
+                f"{path}: missing sibling symlink CLAUDE.md -> AGENTS.md for Claude Code."
+            )
         text = open(path, encoding="utf-8").read()
         lines = text.count("\n") + 1
         chars = len(text)
@@ -70,7 +84,7 @@ def main() -> int:
                 f"launch whatever the task is. Use an ordinary markdown link."
             )
 
-    for path in claude_files + reference:
+    for path in agents_files + reference:
         base = os.path.dirname(path)
         text = open(path, encoding="utf-8").read()
         for m in LINK.finditer(text):
@@ -88,7 +102,7 @@ def main() -> int:
         print(f"error: {line}")
 
     print(
-        f"\nchecked {len(claude_files)} CLAUDE.md and {len(reference)} reference pages: "
+        f"\nchecked {len(agents_files)} AGENTS.md and {len(reference)} reference pages: "
         f"{len(errors)} errors, {len(warnings)} warnings"
     )
     return 1 if errors else 0

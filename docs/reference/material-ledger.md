@@ -4,8 +4,7 @@ Decision [0097](../decisions/0097-keep-stock-work-and-units-in-one-material-ledg
 chose the model; decision
 [0098](../decisions/0098-switch-to-the-material-ledger-in-one-cut-over.md)
 made it the only storage, in one cut-over. The design is in
-[../material-ledger/design.md](../material-ledger/design.md), the cut-over
-plan and its conventions in [../material-ledger/cutover.md](../material-ledger/cutover.md).
+[../material-ledger/design.md](../material-ledger/design.md).
 
 | Table | Classes | Holds |
 |---|---|---|

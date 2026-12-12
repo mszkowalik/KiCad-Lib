@@ -1,8 +1,8 @@
 # Reference
 
-Long-form topic documents. A `CLAUDE.md` next to the code links to the page it
+Long-form topic documents. An `AGENTS.md` next to the code links to the page it
 needs, so a rule is written once and read where it applies. Keep a page here
-when the rule is too long to sit in a `CLAUDE.md` without crowding out
+when the rule is too long to sit in an `AGENTS.md` without crowding out
 everything else in that directory.
 
 These pages state the current fact. They are not a history: when a rule changes,
@@ -14,7 +14,12 @@ edited.
 |---|---|---|
 | [ui-map.md](ui-map.md) | The site map, where a new function goes, and the rules of a screen | Any screen, tab, button or API route |
 | [glossary.md](glossary.md) | Which "run", which "order" — the two words that each name two unrelated things, every entity once, and what `qty` / `plan_qty` / `qty_good` / `qty_sold` each mean on a production run | saying "run" or "order" to anyone, and any quantity on a batch |
-| [writing-instruction-files.md](writing-instruction-files.md) | The six rules for a `CLAUDE.md` or a page here: line budget, the derivability test, link-never-summarise, narrowest file wins, no `@path` imports, no edit narration | any `CLAUDE.md` or a page in this directory |
+| [writing-instruction-files.md](writing-instruction-files.md) | The six rules for an `AGENTS.md` or a page here: line budget, the derivability test, link-never-summarise, narrowest file wins, no `@path` imports, no edit narration | any `AGENTS.md` or a page in this directory |
+| [backend-invariants.md](backend-invariants.md) | Deep backend rules: `AuthGate`, tokens/LDAP, role gates, auto-publish, rename, mirror cache, change feed, cost-pool/closed-batch/supplier-parts invariants, MCP server | `authgate.py`, `publish.py`, `mirror.py`, `run_actuals.py`, `supplier_parts.py`, `mcp_server/` |
+| [web-ui.md](web-ui.md) | Deep web UI rules: stylesheet/controls, `SiInput`, `DataTable`, pills/modals/previews, Account/Admin, Reviews/Checklists, Batches, Run materials, Invoices, Orders/Shipments | `web/src/components/`, `web/src/pages/` |
+| [web-simulator.md](web-simulator.md) | Deep browser simulator rules: mm overlay, wire/pin current probes, linear terms, live uPlot scope, `SchematicView`, live sketch netlister, field solver UI | `web/src/sim/` |
+| [flasher-and-bench.md](flasher-and-bench.md) | Deep production flasher, macOS bench agent (esptool subprocess, CUPS, Tk 8.5, LightBurn UDP) and bench UI rules | `api/app/services/flasher/`, `api/app/services/bench_agent/`, `web/src/components/flasher/` |
+| [kicad-plugins.md](kicad-plugins.md) | Shared KiCad 10 IPC plugin rules, sandbox KiCad test recipe, Sync plugin canonical comparison/conflict UI/stray sweep, Select Similar plugin | `api/app/services/pcm_plugin/`, `select_similar_plugin/`, `workbench_plugin/` |
 | [datasheets.md](datasheets.md) | Document identity, the fetch ladder, classification, the page index | `services/datasheet_store.py`, `datasheet_pages.py` |
 | [production-economics.md](production-economics.md) | Cost plans, invoices, stock, orders, sales, the built rule | `services/cost_state.py`, `material.py`, `stock.py`, `orders.py` |
 | [processes.md](processes.md) | Production processes and twins (decisions 0058, 0059, 0060): the step library and its needs, stacks, crafting a batch, the assembly step from the supplier's order, invoice positions linked to steps, rebuilding old batches into twins, bench steps and their deployments, the project's materials from the process, twin prices, prepared parts as lots, conversion costs read on replay | `services/process.py`, `services/twins.py`, `services/twin_rebuild.py`, `routers/process.py`, anything that replays the pool, `line_destination`, the bench's `_finalize` and `bench_checks`, `consume_from_bom`, hand-made draws, extra BOM items, the shipment guard |
@@ -40,9 +45,6 @@ edited.
 | [bench-serial-ports.md](bench-serial-ports.md) | How a bench station is bound to a USB socket — the node name IS the socket, the V2 bridge has no serial number, and why this needs the agent | `web/src/flasher/station.ts`, `SocketPicker.tsx`, the bench port rules |
 | [mqtt-presence.md](mqtt-presence.md) | What the fleet MQTT broker carries, why the subscription is LEAF topics only, the three presence states, and the rule that the broker may fill a missing MAC but never change one | `services/mqtt_monitor.py`, `mqtt_config.py`, `routers/mqtt.py`, the topic list |
 | [laser-marking.md](laser-marking.md) | Running a marking bench, authoring a marking procedure, what the BSL controller is and why the platform drives LightBurn instead | `api/app/services/bench_agent/`, `mark_laser`, decision 0020 |
-| [aqua-history-2026-10.md](aqua-history-2026-10.md) | **Working file, delete when the Aqua rebuild lands.** CE_Aqua_V2 recreated from the platform's sources as one timeline: Columbus orders, JLC orders, part usage, LIFTECH's programming, deliveries, the two counts, and the four breaks that do not close |
-| [stock-count-2026-10.md](stock-count-2026-10.md) | **Working file, delete when the clean-up lands.** The 2026-10-02 shelf readout against the records for CE_Aqua_V2, CE_Dongle_V2 and CE_Dongle_V3: what the user stated, the broker evidence, the agreed Aqua correction, packaging stock, and every open question | touching stock, deliveries or device records of these three products |
-| [dongle-stock-reconciliation.md](dongle-stock-reconciliation.md) | **Working file, delete when the clean-up lands.** What was assembled, programmed, shipped and held for CE_Dongle_V2: which batch supplied which order, why boards assembled but never programmed accumulate across sessions, and the four traps the investigation hit | touching CE_Dongle_V2 stock, quantities or deliveries |
 | [label-printing.md](label-printing.md) | How a serial becomes a Code 128 label, why the agent lays it out, the roll table, and the four measurements that make a label scannable | `api/app/services/bench_agent/`, `print_label`, decision 0022 |
 | [simulator-audits.md](simulator-audits.md) | Two read-throughs of the simulator and what they found | `web/src/sim/` |
 | [change-tracking.md](change-tracking.md) | The request log, the audit stamp and the change log: what each records, how they join on `request_id`, and six rules for new code (client-supplied names, threads, Core statements, secrets) | `services/tracking.py`, `authgate.py`, any new who-column, thread or secret column, decision 0050 |

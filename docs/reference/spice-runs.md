@@ -6,9 +6,9 @@ do, and the traps that make a run report success when it failed. The services
 are `sim_spice.py`, `project_ops.py`, `sch_lib.py`, `sim_scenario.py` and
 `sim_example.py`, with `render/sim_worker.py` in the render container.
 
-The browser side is in `web/src/sim/CLAUDE.md`. The model storage rules are in
-[simulation-models.md](simulation-models.md). The wider design is in
-[docs/simulator/design.md](../simulator/design.md).
+The browser side is in [web/src/sim/AGENTS.md](../../web/src/sim/AGENTS.md) and
+[web-simulator.md](web-simulator.md). The model storage rules are in
+[simulation-models.md](simulation-models.md).
 
 - **`alter` does nothing to a RUNNING ngspice transient.** It returns success
   and changes not one value; the live worker therefore wraps every knob in

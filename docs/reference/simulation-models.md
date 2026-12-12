@@ -5,8 +5,6 @@ Backend rules. The services are `simmodel.py`, `sim_store.py` and
 [0001](../decisions/0001-generate-package-sim-wrappers-from-blocks.md) covers the
 generated package wrappers.
 
-The wider design is in [docs/simulator/design.md](../simulator/design.md).
-
 Versioned SPICE subcircuits (`SimModel`/`SimModelVersion`, auto-publish like
 everything else) plus ONE link per base symbol (`SymbolSimLink`: model +
 `{pin number: port}` map). The mirror emits every model into

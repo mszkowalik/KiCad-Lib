@@ -56,7 +56,7 @@ def test_the_zip_ships_what_kicad_runs_and_nothing_else(data_dir):
     needed.update(f"plugins/{f.name}" for f in src.glob("*.py"))
     needed.update(f"plugins/{f.name[:-5]}" for f in src.glob("*.tmpl"))
     assert needed <= names
-    assert not {"plugins/CLAUDE.md", "plugins/README.md", "plugins/icon-pcm.png"} & names
+    assert not {"plugins/AGENTS.md", "plugins/CLAUDE.md", "plugins/README.md", "plugins/icon-pcm.png"} & names
     assert not any(n.endswith(".tmpl") for n in names)
 
 
@@ -69,6 +69,7 @@ def test_editing_the_folder_notes_does_not_rebuild_the_plugin(data_dir, monkeypa
     for f in pcm._PLUGIN_SRC.iterdir():
         if f.is_file():
             (src / f.name).write_bytes(f.read_bytes())
+    (src / "AGENTS.md").write_text("an edited note\n")
     (src / "CLAUDE.md").write_text("an edited note\n")
     monkeypatch.setattr(pcm, "_PLUGIN_SRC", src)
     assert pcm._plugin_files() == before
