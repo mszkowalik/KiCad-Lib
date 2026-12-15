@@ -32,7 +32,7 @@ import pcbnew  # noqa: E402
 
 LINE_PRIORITY = 60      # above every pour: the pours keep the coplanar gap from the line
 
-from wb_edge import ERR, FM, ROUND, add, circle, grown, mm, opened, pieces, place_vias, rect, rings  # noqa: E402
+from wb_edge import ERR, FM, ROUND, add, circle, closed, grown, mm, opened, pieces, place_vias, rect, rings  # noqa: E402
 
 STEP = FM(0.005)        # the step that finds where a guide leaves a pad
 
@@ -324,12 +324,17 @@ def _hull(points):
     return lower[:-1] + upper[:-1]
 
 
-def _series_parts(b, line_pads, layer):
+def _series_parts(b, line_pads, layer, is_diff=False):
     """{reference: hull polygon} of the parts with two or more pads on the line nets: a part in
-    series with the line, or a part that joins two lines. No pour and no via goes between its pads."""
+    series with the line, or a part that joins two lines. No pour and no via goes between its pads.
+    For differential pairs, skip large ICs/connectors (>6 pads) so two pins on a chip do not put a
+    keepout across its body."""
     by_fp = {}
     for p in line_pads:
-        by_fp.setdefault(p.GetParentFootprint().GetReference(), []).append(p)
+        fp = p.GetParentFootprint()
+        if is_diff and len(list(fp.Pads())) > 6:
+            continue
+        by_fp.setdefault(fp.GetReference(), []).append(p)
     out = {}
     for ref, pads in by_fp.items():
         if len(pads) < 2:
@@ -611,13 +616,14 @@ def compute_line(b, s, area, nets, others=()):
                     span = (_flat_end(q, qc, poly, pw, ex), d)
                 else:
                     span = (_flat_end(q, qc, poly, W, ex), None)
-                    if span[0] >= ex and pw < W:
-                        # A pad narrower than the line: a 45-degree chamfer from the line down to
-                        # the pad width at the pad edge, and a strip as wide as the pad from there
-                        # into the pad, over its rounded corners.
+                    if span[0] >= ex and pw <= W:
+                        # A pad narrower than (or equal to) the line: a 45-degree chamfer from the
+                        # line down to the pad width at the pad edge (when narrower), and a strip as
+                        # wide as the pad from there into the pad, bridging any STEP gap at ex.
                         ln = min((W - pw) / 2, max(qc[-1] - ex, 0))
                         span = (ex + ln, None)
-                        chamfers.append((ex + ln if side == 0 else total - ex - ln, side, pw))
+                        if ln > 0:
+                            chamfers.append((ex + ln if side == 0 else total - ex - ln, side, pw))
                         inner.append(((0.0, ex) if side == 0 else (total - ex, total), pw))
                 if side == 0:
                     if span[1] is not None:
@@ -686,9 +692,10 @@ def compute_line(b, s, area, nets, others=()):
                 past = _beyond(*joint, 2 * W + radius)
                 if past is not None:
                     chain_cu.BooleanSubtract(past)
+            cu_clr = min(s["s"], s["gap"]) if s["type"] in ("diff", "diff_cpw") else s["gap"]
             for piece in pieces(chain_cu):
                 zones.append(("LINE_CU", codes[code], [s["layer"]], prio, rings(piece, 0.001),
-                              {"clearance": s["gap"], "min_thickness": 0.05}))
+                              {"clearance": cu_clr, "min_thickness": 0.05}))
     return _surround(b, s, codes, layer, ref, notes, zones, used_pads, line_pads, copper, full,
                      neck_cu, tracks, joints_all)
 
@@ -820,9 +827,13 @@ def _surround(b, s, codes, layer, ref, notes, zones, used_pads, line_pads, coppe
     whose line ends on one of its pads, and up to the middle of the part when the line on its other
     pad is not this area's."""
     W = FM(s["w"])
-    reach = FM(s["w"] + 2 * s["gap"] + s["mask_exp"] + s["fence_dist"] + s["via_d"] + s["cut_w"] + 1)
+    is_diff = s["type"] in ("diff", "diff_cpw")
+    coplanar = s["type"] in ("cpw", "diff_cpw")
+    bridge = (s["s"] / 2 + 0.05) if is_diff else 0.0
+    extra_w = (s["w"] + s["s"]) if is_diff else 0.0
+    reach = FM(s["w"] + extra_w + 2 * s["gap"] + s["mask_exp"] + s["fence_dist"] + s["via_d"] + s["cut_w"] + 1)
     used = {p.GetParentFootprint().GetReference() for p in used_pads.values()}
-    series = {r: h for r, h in _series_parts(b, line_pads, layer).items() if r in used}
+    series = {r: h for r, h in _series_parts(b, line_pads, layer, is_diff=is_diff).items() if r in used}
     # A series part with a pad that this area's line does not end on is a joint too: the area of
     # the line on that pad draws the other half of the keepout, the cut-out and the fence. The
     # cut runs across the middle between the two pads.
@@ -861,7 +872,8 @@ def _surround(b, s, codes, layer, ref, notes, zones, used_pads, line_pads, coppe
     if not copper.OutlineCount():
         return [], zones, notes, tracks
 
-    # The solder mask opening, after the solver: the coplanar edge plus mask_exp.
+    # The solder mask opening, after the solver: for coplanar lines the coplanar edge plus mask_exp,
+    # for microstrip/diff the copper envelope plus mask_exp. For diff pairs, close across spacing s.
     if s["mask"] == "open":
         side = "F" if layer == pcbnew.F_Cu else "B" if layer == pcbnew.B_Cu else None
         if side is None:
@@ -869,7 +881,9 @@ def _surround(b, s, codes, layer, ref, notes, zones, used_pads, line_pads, coppe
         else:
             # Only over the line at full width: the necks and the pads keep the mask.
             full.Simplify()
-            m = grown(full, s["gap"] + s["mask_exp"])
+            env_full = closed(full, bridge) if (bridge > 0 and full.OutlineCount()) else full
+            m_grow = (s["gap"] + s["mask_exp"]) if coplanar else s["mask_exp"]
+            m = grown(env_full, m_grow)
             neck_cu.Simplify()
             if neck_cu.OutlineCount():
                 m.BooleanSubtract(grown(neck_cu, s["pad_keep"]))
@@ -880,8 +894,9 @@ def _surround(b, s, codes, layer, ref, notes, zones, used_pads, line_pads, coppe
             keep.Simplify()
             m.BooleanSubtract(keep)
             m = opened(m, 0.1)
+            min_area = W * (W + 2 * FM(s["gap"])) if coplanar else W * W
             for p in pieces(m):
-                if p.Area() < W * (W + 2 * FM(s["gap"])):       # no slivers
+                if p.Area() < min_area:                         # no slivers
                     continue
                 # Cut at a joint after the sliver test: the piece of the next area is the rest of
                 # the same opening, and together they pass the test as one area does.
@@ -893,10 +908,13 @@ def _surround(b, s, codes, layer, ref, notes, zones, used_pads, line_pads, coppe
 
     # The cut-out on the copper layers between the line and its reference.
     between = _copper_between(b, layer, ref)
+    env_copper = closed(copper, bridge) if bridge > 0 else copper
     if between and s["cut"] != "none":
-        grow = {"coplanar": s["gap"], "fence": s["gap"] + s["fence_dist"],
-                "width": max(s["cut_w"] / 2 - s["w"] / 2, 0.0)}[s["cut"]]
-        cut = grown(copper, grow) if grow > 0 else copper.CloneDropTriangulation()
+        half_span = (s["w"] + s["s"] / 2) if is_diff else (s["w"] / 2)
+        grow = {"coplanar": s["gap"] if coplanar else 0.0,
+                "fence": (s["gap"] + s["fence_dist"]) if coplanar else s["fence_dist"],
+                "width": max(s["cut_w"] / 2 - half_span, 0.0)}[s["cut"]]
+        cut = grown(env_copper, grow) if grow > 0 else env_copper.CloneDropTriangulation()
         if past.OutlineCount():
             cut.BooleanSubtract(past)
         for p in pieces(cut):
@@ -926,8 +944,9 @@ def _surround(b, s, codes, layer, ref, notes, zones, used_pads, line_pads, coppe
                      f"of the line only (the fill of the last redraw)")
 
     vias = []
-    if s["type"] == "cpw" and s["fence"] == "on":
-        vias = _fence(b, s, body, copper, codes, notes, joints, past, reach)
+    if coplanar and s["fence"] == "on":
+        env_body = closed(body, bridge) if bridge > 0 else body
+        vias = _fence(b, s, env_body, env_copper, codes, notes, joints, past, reach)
     return vias, zones, notes, tracks
 
 

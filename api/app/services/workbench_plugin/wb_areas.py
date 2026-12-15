@@ -18,7 +18,7 @@ REFERENCE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 # The parameters that take one of a fixed set of values, by generator. The panel shows a list.
 CHOICES = {
     "edge": {"silk": ("keep", "ignore")},
-    "line": {"type": ("cpw", "microstrip"), "mask": ("open", "closed"),
+    "line": {"type": ("cpw", "microstrip", "diff", "diff_cpw"), "mask": ("open", "closed"),
              "cut": ("coplanar", "fence", "width", "none"), "fence": ("on", "off"),
              "neck": ("on", "off"), "bends": ("45", "round"),
              "copper": ("zones", "tracks")},
@@ -101,10 +101,11 @@ POUR_KEYS = {
 # denser fence, so the pitch is 0.8 mm, against about 0.95 mm on V3.4.
 LINE_DEFAULTS = {
     "class": "",            # the net class: the schematic assigns the nets to it
-    "type": "cpw",          # cpw: grounded coplanar waveguide. microstrip: no coplanar ground
+    "type": "cpw",          # cpw, microstrip, diff (edge-coupled pair), diff_cpw (coplanar pair)
     "layer": "F.Cu",        # the signal layer, the solver's signal_layer
     "ref": "In2.Cu",        # the reference layer, the solver's reference_layers
     "w": 0.65,              # the track width, mm
+    "s": 0.2,               # differential pair spacing (edge-to-edge), mm (diff, diff_cpw)
     "gap": 0.2,             # the coplanar gap, mm: also the clearance of the net class
     "guide_max": 0.25,      # a track of the class no wider than this is a guide, mm. The DRC
                             # floor of a board can forbid a narrower track: 0.2 mm on the V3.4
@@ -142,6 +143,7 @@ LINE_KEYS = {
     "layer": ("layer", str),
     "ref": ("ref", str),
     "w": ("w", float),
+    "s": ("s", float),
     "gap": ("gap", float),
     "guide": ("guide_max", float),
     "mask": ("mask", str),
@@ -288,7 +290,7 @@ def parameters(name: str, defaults: dict = None) -> tuple:
         for key, allowed in CHOICES["line"].items():
             if p[key] not in allowed:
                 raise AreaError(f"{key}={p[key]!r}: use {', '.join(allowed)}")
-        for key in ("w", "via_d", "via_drill", "via_pitch", "bend_r"):
+        for key in ("w", "s", "via_d", "via_drill", "via_pitch", "bend_r"):
             if p[key] <= 0:
                 raise AreaError(f"{key} must be more than 0")
         for key in ("gap", "mask_exp", "pad_keep", "fence_dist", "neck_len", "neck_pad", "guide_max"):
@@ -314,3 +316,77 @@ def parameters(name: str, defaults: dict = None) -> tuple:
 
 def group_name(area_uuid: str) -> str:
     return f"{PREFIX}{area_uuid}"
+
+
+def has_diff_pairs(net_names) -> bool:
+    """True when net_names holds at least one KiCad differential pair (+ / -, _P / _N, _DP / _DN)."""
+    s = set(net_names)
+    for n in s:
+        for pos, neg in (("+", "-"), ("_P", "_N"), ("_p", "_n"), ("_DP", "_DN"), ("_dp", "_dn")):
+            if n.endswith(pos) and (n[:-len(pos)] + neg) in s:
+                return True
+    return False
+
+
+def line_conflicts(names, defaults=None) -> dict:
+    """{net class: [(w, gap), ...] or [(w, gap, s), ...]} for each class whose enabled line areas
+    ask for more than one width, gap or pair spacing. The net class and the rule file hold one
+    value per class, so neither is written for such a class."""
+    seen = {}
+    for n in names:
+        try:
+            kind, p = parameters(n, defaults)
+        except AreaError:
+            continue
+        if kind == "line" and p["enabled"]:
+            key = (p["w"], p["gap"], p["s"]) if p["type"] in ("diff", "diff_cpw") else (p["w"], p["gap"])
+            seen.setdefault(p["class"], set()).add(key)
+    return {c: sorted(v) for c, v in seen.items() if len(v) > 1}
+
+
+RULES_BEGIN = "# wb:line {cls} begin: the Layout Workbench writes this block. Do not edit it."
+RULES_END = "# wb:line {cls} end"
+
+
+def line_rules_text(p: dict) -> str:
+    """The .kicad_dru block of a line area. Differential pairs add a higher-priority intra-class
+    rule at spacing s so KiCad allows the pair at s while keeping pours at gap."""
+    cls, mm_ = p["class"], lambda v: f"{v:g}mm"                 # noqa: E731
+    out = [RULES_BEGIN.format(cls=cls),
+           f'(rule "wb:line {cls} gap"',
+           f'    (condition "A.NetClass == \'{cls}\' || B.NetClass == \'{cls}\'")',
+           f'    (constraint clearance (min {mm_(p["gap"])})))']
+    if p.get("type", "cpw") in ("diff", "diff_cpw"):
+        out += [f'(rule "wb:line {cls} pair"',
+                f'    (condition "A.NetClass == \'{cls}\' && B.NetClass == \'{cls}\'")',
+                '    (priority 10)',
+                f'    (constraint clearance (min {mm_(p["s"])})))']
+    out.append(RULES_END.format(cls=cls))
+    return "\n".join(out) + "\n"
+
+
+def write_line_rules(path: str, p: dict) -> bool:
+    """Put the block of a line area into the rule file. Returns True if the file changed."""
+    import os
+    block = line_rules_text(p)
+    begin, end = RULES_BEGIN.format(cls=p["class"]), RULES_END.format(cls=p["class"])
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        text = "(version 1)\n"
+    if begin in text and end in text:
+        i = text.index(begin)
+        j = text.index(end, i) + len(end)
+        if j < len(text) and text[j] == "\n":
+            j += 1
+        new = text[:i] + block + text[j:]
+    else:
+        new = text.rstrip("\n") + "\n\n" + block
+    if new == text:
+        return False
+    tmp = path + ".wb-tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(new)
+    os.replace(tmp, path)
+    return True

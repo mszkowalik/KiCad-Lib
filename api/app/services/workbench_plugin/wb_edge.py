@@ -49,6 +49,14 @@ def opened(poly, amount):
     return p
 
 
+def closed(poly, amount):
+    """Fill every gap in a polygon that is narrower than twice the amount."""
+    p = poly.CloneDropTriangulation()
+    p.Inflate(FM(amount), ROUND, ERR)
+    p.Deflate(FM(amount), ROUND, ERR)
+    return p
+
+
 def chain(c):
     return [(round(mm(c.CPoint(k).x), 6), round(mm(c.CPoint(k).y), 6)) for k in range(c.PointCount())]
 

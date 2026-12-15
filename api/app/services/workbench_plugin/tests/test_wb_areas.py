@@ -117,6 +117,39 @@ class LineParameters(unittest.TestCase):
         _, p = wa.parameters("wb:line class=SC_50 w=0.3 guide=0.3 copper=tracks")
         self.assertEqual(p["copper"], "tracks")
 
+    def test_diff_types_and_pair_gap(self):
+        for typ in ("diff", "diff_cpw"):
+            _, p = wa.parameters(f"wb:line class=USB_90 type={typ} w=0.23 s=0.15 gap=0.3 copper=tracks")
+            self.assertEqual((p["type"], p["w"], p["s"], p["gap"]), (typ, 0.23, 0.15, 0.3))
+        _, p = wa.parameters("wb:line class=USB_90 type=diff_cpw")
+        self.assertEqual(p["s"], 0.2)
+        for bad in ("s=0", "s=-0.1", "s=abc"):
+            with self.assertRaises(wa.AreaError, msg=bad):
+                wa.parameters("wb:line class=USB_90 type=diff " + bad)
+
+    def test_has_diff_pairs(self):
+        self.assertTrue(wa.has_diff_pairs(["USB_D+", "USB_D-"]))
+        self.assertTrue(wa.has_diff_pairs(["HS_IN_P", "HS_IN_N"]))
+        self.assertTrue(wa.has_diff_pairs(["/ETH/TX_P", "/ETH/TX_N"]))
+        self.assertFalse(wa.has_diff_pairs(["RF_IN", "RF_OUT"]))
+        self.assertFalse(wa.has_diff_pairs(["USB_D+"]))
+
+    def test_diff_rules_and_conflicts(self):
+        _, p_diff = wa.parameters("wb:line class=USB_90 type=diff w=0.23 s=0.15 gap=0.3 copper=tracks")
+        txt = wa.line_rules_text(p_diff)
+        self.assertIn('(rule "wb:line USB_90 gap"', txt)
+        self.assertIn("(min 0.3mm)", txt)
+        self.assertIn('(rule "wb:line USB_90 pair"', txt)
+        self.assertIn("(priority 10)", txt)
+        self.assertIn("(min 0.15mm)", txt)
+        _, p_se = wa.parameters("wb:line class=SC_50 type=cpw w=0.65 gap=0.2")
+        self.assertNotIn("pair", wa.line_rules_text(p_se))
+        names = [
+            "wb:line class=USB_90 type=diff w=0.23 s=0.15 gap=0.3 copper=tracks",
+            "wb:line class=USB_90 type=diff w=0.23 s=0.20 gap=0.3 copper=tracks",
+        ]
+        self.assertEqual(wa.line_conflicts(names), {"USB_90": [(0.23, 0.3, 0.15), (0.23, 0.3, 0.2)]})
+
 
 class Enabled(unittest.TestCase):
     def test_enabled_by_default(self):

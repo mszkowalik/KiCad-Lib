@@ -20,7 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 # The parameters of a line area that change the impedance.
-SOLVE_KEYS = ("type", "layer", "ref", "w", "gap", "mask", "mask_exp", "cut", "cut_w", "fence",
+SOLVE_KEYS = ("type", "layer", "ref", "w", "s", "gap", "mask", "mask_exp", "cut", "cut_w", "fence",
               "fence_dist", "via_d", "via_drill", "target", "freq", "stackup")
 
 BOARD = "board"     # stackup=board: the stackup of the open board, from Board Setup
@@ -180,18 +180,20 @@ def request(p: dict, stack: list, finish: str) -> dict:
         notes.append("the line is on the bottom layer: solved with the board upside down")
     st.pop("_bottom_mask", None)
     st.pop("_bottom", None)
-    cpw = p["type"] == "cpw"
+    coplanar = p["type"] in ("cpw", "diff_cpw")
+    diff = p["type"] in ("diff", "diff_cpw")
     cut = {"coplanar": "coplanar", "fence": "fence", "width": "width", "none": "remove"}[p["cut"]]
     params = {
-        "template": "cpw" if cpw else "microstrip",
+        "template": p["type"],
         "custom_stackup": st,
         "signal_layer": f"L{si + 1}",
         "reference_layers": [f"L{ri + 1}"],
         "w": p["w"],
-        "gap": p["gap"] if cpw else 0.3,
+        "s": p["s"] if diff else 0.2,
+        "gap": p["gap"] if coplanar else 0.3,
         "soldermask": p["mask"] == "closed",
         "mask_expansion": p["mask_exp"],
-        "via_fence": cpw and p["fence"] == "on",
+        "via_fence": coplanar and p["fence"] == "on",
         "fence_distance": p["fence_dist"],
         "via_pad": p["via_d"],
         "via_hole": p["via_drill"],
@@ -243,9 +245,17 @@ def solve(req: dict) -> dict:
     p = Params(**req["params"])
     r = fs_solve(build(p), SolveOptions(f_design=req["f_hz"], f_sweep=[], return_field=False))
     s = r["summary"]
-    return {"z0": float(s["Z0"]), "eps_eff": float(s["eps_eff"]),
+    notes = req.get("notes", []) + list(r["notes"])
+    if "Zdiff" in s:
+        return {"mode": "diff", "z0": float(s["Zdiff"]), "zdiff": float(s["Zdiff"]),
+                "zodd": float(s["Zodd"]), "zeven": float(s["Zeven"]), "zcomm": float(s["Zcomm"]),
+                "eps_eff": float(s["eps_eff_odd"]), "eps_eff_even": float(s["eps_eff_even"]),
+                "delay_ps_per_mm": float(s["delay_odd_ps_per_mm"]),
+                "loss_db_m": float(s["alpha_odd_db_m"]), "coupling_k": float(s["coupling_k"]),
+                "nodes": r["mesh"]["nodes"], "notes": notes}
+    return {"mode": "single", "z0": float(s["Z0"]), "eps_eff": float(s["eps_eff"]),
             "delay_ps_per_mm": float(s["delay_ps_per_mm"]), "loss_db_m": float(s["alpha_db_m"]),
-            "nodes": r["mesh"]["nodes"], "notes": req.get("notes", []) + list(r["notes"])}
+            "nodes": r["mesh"]["nodes"], "notes": notes}
 
 
 def main() -> int:

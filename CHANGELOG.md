@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-12 (Layout Workbench 1.4.0)
+
+- **Differential pair support in `wb:line` (`type=diff` and `type=diff_cpw`).** Added the pair
+  spacing parameter `s` (default 0.2 mm) across the generator, panel, and live impedance solver.
+  For differential lines, the solder mask opening, intermediate-layer cut-out, and outer via fence
+  bridge across `s` (placing vias strictly outside the pair, never between P and N).
+- **Differential rules and auto-detection.** **Add: Line** detects differential-pair nets (`+`/`-`
+  or `_P`/`_N`) and pre-fills `type=diff_cpw`, `copper=tracks`, `target=90`, and the net class's
+  differential width and gap. The `.kicad_dru` block writes both the `gap` clearance rule and a
+  `priority 10` pair rule for `s`; live impedance displays `Zdiff`, `Zodd`, `Zeven`, and `eps_eff`.
+- **Full `wb:line` support in `tools/wb_file.py`.** The offline CLI now reads net classes from
+  `.kicad_pro`, draws `wb:line` areas (copper zones, keepouts, mask openings, via fences, and
+  `copper=tracks` pad-end fixes), and updates `.kicad_pro` and `.kicad_dru` (opt out with
+  `--no-rules`).
+- **Fixed a 0.01 mm copper seam at rectangular pads matching the line width** (`pw == w`) in
+  `wb:line` `copper=zones` mode.
+
 ## 2026-12-12 (Layout Workbench 1.3.0)
 
 - **The panel shows the impedance of a line area** (decision 0122). It solves the line with the

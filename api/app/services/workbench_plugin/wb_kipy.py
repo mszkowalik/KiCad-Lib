@@ -850,31 +850,39 @@ def class_of_selection(board) -> str:
     return classes.pop()
 
 
+has_diff_pairs = wb_areas.has_diff_pairs
+line_conflicts = wb_areas.line_conflicts
+RULES_BEGIN = wb_areas.RULES_BEGIN
+RULES_END = wb_areas.RULES_END
+line_rules_text = wb_areas.line_rules_text
+write_line_rules = wb_areas.write_line_rules
+
+
 def line_area_name(board, on_selection: bool) -> str:
-    """The name of a new line area: the net class of the selection. An area on the selection of
-    tracks wider than a guide gets copper=tracks: the designer routed the line itself."""
-    name = f"{wb_areas.PREFIX}line class={class_of_selection(board)}"
-    if on_selection:
+    """The name of a new line area: the net class of the selection. Differential pair classes start
+    as type=diff_cpw with the class's diff_pair_track_width and diff_pair_gap and target=90.
+    An area on the selection of tracks wider than a guide (or a diff pair) gets copper=tracks."""
+    cls = class_of_selection(board)
+    name = f"{wb_areas.PREFIX}line class={cls}"
+    cls_nets = [n for n, nc in board.get_netclass_for_nets([n for n in board.get_nets() if n.name]).items()
+                if cls in {c.strip() for c in nc.name.split(",")}]
+    is_diff = has_diff_pairs(cls_nets)
+    if is_diff:
+        found = [nc for nc in board.get_project().get_net_classes() if nc.name == cls]
+        w_mm, s_mm = 0.2, 0.15
+        if found:
+            bs = found[0]._proto.board
+            if bs.HasField("diff_pair_track_width") and bs.diff_pair_track_width.value_nm > 0:
+                w_mm = round(bs.diff_pair_track_width.value_nm / NM, 4)
+            if bs.HasField("diff_pair_gap") and bs.diff_pair_gap.value_nm > 0:
+                s_mm = round(bs.diff_pair_gap.value_nm / NM, 4)
+        name += f" type=diff_cpw w={w_mm:g} s={s_mm:g} target=90 copper=tracks"
+    elif on_selection:
         _, p = wb_areas.parameters(name, board_defaults(board))
         widths = [i.width for i in board.get_selection() if isinstance(i, (Track, ArcTrack))]
         if widths and min(widths) > round(p["guide_max"] * NM):
             name += " copper=tracks"
     return name
-
-
-def line_conflicts(names, defaults=None) -> dict:
-    """{net class: [(w, gap), ...]} for each class whose enabled line areas ask for more than one
-    width or gap. The net class and the rule file hold one value per class, so the panel writes
-    neither for such a class."""
-    seen = {}
-    for n in names:
-        try:
-            kind, p = wb_areas.parameters(n, defaults)
-        except wb_areas.AreaError:
-            continue
-        if kind == "line" and p["enabled"]:
-            seen.setdefault(p["class"], set()).add((p["w"], p["gap"]))
-    return {c: sorted(v) for c, v in seen.items() if len(v) > 1}
 
 
 def create_areas(board, name: str, polygons: list) -> list:
@@ -927,18 +935,17 @@ _COPPER = {BoardLayer.Value(n) for n in BoardLayer.keys() if n.endswith("_Cu")}
 
 # --- The rules of a line ------------------------------------------------------------------
 # The panel writes the rules of a line area in two places:
-# 1. The net class (Board Setup > Net Classes): track width w and clearance gap. KiCad takes
-#    them at once through the IPC API (SetNetClasses, KiCad 10.0.8, 2026-12-10), and the next
-#    save writes them to the .kicad_pro.
+# 1. The net class (Board Setup > Net Classes): track width w and clearance gap (plus diff pair
+#    width and gap for diff/diff_cpw). KiCad takes them at once through the IPC API (SetNetClasses,
+#    KiCad 10.0.8, 2026-12-10), and the next save writes them to the .kicad_pro.
 # 2. A block in the .kicad_dru, between two marker lines. KiCad does not read the file again on
 #    its own: the user must open Board Setup and click OK (KiCad 10.0.8, 2026-12-10).
 
-RULES_BEGIN = "# wb:line {cls} begin: the Layout Workbench writes this block. Do not edit it."
-RULES_END = "# wb:line {cls} end"
 
-
-def set_net_class(board, cls: str, width_mm: float, clearance_mm: float) -> str | None:
-    """Set the track width and the clearance of a net class. Returns what changed, or None."""
+def set_net_class(board, cls: str, width_mm: float, clearance_mm: float,
+                  diff_gap_mm: float | None = None) -> str | None:
+    """Set the track width and the clearance of a net class (plus diff pair width and gap when
+    diff_gap_mm is set). Returns what changed, or None."""
     from kipy.proto.common.commands import project_commands_pb2 as pc
     from kipy.proto.common.types.base_types_pb2 import MapMergeMode
     from google.protobuf.empty_pb2 import Empty
@@ -946,64 +953,42 @@ def set_net_class(board, cls: str, width_mm: float, clearance_mm: float) -> str 
     if not found:
         raise ValueError(f"no net class {cls!r}: add it in the schematic, Schematic Setup > Net Classes")
     p = found[0]._proto
-    want_w, want_c = round(width_mm * NM), round(clearance_mm * NM)
     bs = p.board
+    want_w = round(width_mm * NM)
+    want_c = round((min(diff_gap_mm, clearance_mm) if diff_gap_mm is not None else clearance_mm) * NM)
     old_w = bs.track_width.value_nm if bs.HasField("track_width") else None
     old_c = bs.clearance.value_nm if bs.HasField("clearance") else None
-    if old_w == want_w and old_c == want_c:
-        return None
-    bs.track_width.value_nm = want_w
-    bs.clearance.value_nm = want_c
+    if diff_gap_mm is None:
+        if old_w == want_w and old_c == want_c:
+            return None
+        bs.track_width.value_nm = want_w
+        bs.clearance.value_nm = want_c
+    else:
+        want_s = round(diff_gap_mm * NM)
+        old_dw = bs.diff_pair_track_width.value_nm if bs.HasField("diff_pair_track_width") else None
+        old_ds = bs.diff_pair_gap.value_nm if bs.HasField("diff_pair_gap") else None
+        if old_w == want_w and old_c == want_c and old_dw == want_w and old_ds == want_s:
+            return None
+        bs.track_width.value_nm = want_w
+        bs.clearance.value_nm = want_c
+        bs.diff_pair_track_width.value_nm = want_w
+        bs.diff_pair_gap.value_nm = want_s
     cmd = pc.SetNetClasses()
     cmd.net_classes.append(p)
     cmd.merge_mode = MapMergeMode.MMM_MERGE
     board._kicad.send(cmd, Empty)
     fmt = lambda v: "-" if v is None else f"{v / NM:g}"        # noqa: E731
+    if diff_gap_mm is not None:
+        return (f"net class {cls}: diff width {width_mm:g} mm, diff gap {diff_gap_mm:g} mm, "
+                f"clearance {min(diff_gap_mm, clearance_mm):g} mm")
     return (f"net class {cls}: track width {fmt(old_w)} > {width_mm:g} mm, "
             f"clearance {fmt(old_c)} > {clearance_mm:g} mm")
-
-
-def line_rules_text(p: dict) -> str:
-    """The .kicad_dru block of a line area."""
-    cls, mm_ = p["class"], lambda v: f"{v:g}mm"                 # noqa: E731
-    out = [RULES_BEGIN.format(cls=cls),
-           f'(rule "wb:line {cls} gap"',
-           f'    (condition "A.NetClass == \'{cls}\' || B.NetClass == \'{cls}\'")',
-           f'    (constraint clearance (min {mm_(p["gap"])})))']
-    out.append(RULES_END.format(cls=cls))
-    return "\n".join(out) + "\n"
 
 
 def rules_file(board) -> str:
     import os.path
     project = board.get_project()
     return os.path.join(project.path, project.name + ".kicad_dru")
-
-
-def write_line_rules(path: str, p: dict) -> bool:
-    """Put the block of a line area into the rule file. Returns True if the file changed."""
-    block = line_rules_text(p)
-    begin, end = RULES_BEGIN.format(cls=p["class"]), RULES_END.format(cls=p["class"])
-    try:
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
-    except FileNotFoundError:
-        text = "(version 1)\n"
-    if begin in text and end in text:
-        i = text.index(begin)
-        j = text.index(end, i) + len(end)
-        if j < len(text) and text[j] == "\n":
-            j += 1
-        new = text[:i] + block + text[j:]
-    else:
-        new = text.rstrip("\n") + "\n\n" + block
-    if new == text:
-        return False
-    tmp = path + ".wb-tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(new)
-    os.replace(tmp, path)
-    return True
 
 
 def apply_line_rules(board, area: Area) -> list:
@@ -1015,12 +1000,15 @@ def apply_line_rules(board, area: Area) -> list:
     names = [z.name for z in board.get_zones() if z.is_rule_area() and wb_areas.is_area_name(z.name)]
     clash = line_conflicts(names, board_defaults(board)).get(p["class"])
     if clash:
-        vals = ", ".join(f"w={w:g} gap={g:g}" for w, g in clash)
+        vals = ", ".join(
+            f"w={c[0]:g} gap={c[1]:g} s={c[2]:g}" if len(c) == 3 else f"w={c[0]:g} gap={c[1]:g}"
+            for c in clash)
         return [f"warning: the line areas of {p['class']} ask for {vals}. The net class and "
                 f"{os.path.basename(rules_file(board))} hold one value per class: the panel leaves both "
-                f"as they are. Give every line area of {p['class']} the same w and gap."]
+                f"as they are. Give every line area of {p['class']} the same w, gap and s."]
     out = []
-    changed = set_net_class(board, p["class"], p["w"], p["gap"])
+    diff_s = p["s"] if p["type"] in ("diff", "diff_cpw") else None
+    changed = set_net_class(board, p["class"], p["w"], p["gap"], diff_gap_mm=diff_s)
     if changed:
         out.append(changed)
     path = rules_file(board)

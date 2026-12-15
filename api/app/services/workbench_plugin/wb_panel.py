@@ -66,10 +66,14 @@ LINE_FIELDS = (
     ("#", "Line", True),
     ("class", "Net class", "", "The net class of the line. The schematic assigns the nets to it."),
     ("type", "Type", "", "cpw: grounded coplanar waveguide, with a via fence. "
-                         "microstrip: no coplanar ground and no fence."),
+                         "microstrip: single-ended, no coplanar ground. "
+                         "diff: edge-coupled differential pair, no fence. "
+                         "diff_cpw: differential coplanar waveguide, with a via fence."),
     ("layer", "Layer", "", "The signal layer (solver: signal_layer)."),
     ("ref", "Reference", "", "The reference plane layer (solver: reference_layers)."),
-    ("w", "Width", "mm", "The line width (solver: w). The panel also sets it as the net class width."),
+    ("w", "Width", "mm", "The trace width (solver: w). The panel also sets it as the net class width."),
+    ("s", "Pair gap", "mm", "Spacing between the two traces of a differential pair (solver: s). "
+                            "Used by diff and diff_cpw."),
     ("gap", "Gap", "mm", "The coplanar gap to the ground (solver: gap). The panel sets it as the "
                          "net class clearance and as a rule in the .kicad_dru."),
     ("target", "Target Z0", "ohm", "The impedance the line must have. The panel solves the line on this "
@@ -655,7 +659,7 @@ class AreasPage(scrolled.ScrolledPanel):
                 return                  # solved, or solving now
             self.z_key = key
             old = self.z_text.GetLabel().split("\n")[0]
-            self._show_z((old + "  (solving)") if old.startswith("Z0 ") else "Z0: solving")
+            self._show_z((old + "  (solving)") if old.startswith(("Z0 ", "Zdiff ")) else "Z0: solving")
             self.live.submit(req, lambda r, e: wx.CallAfter(self._solved, key, p, r, e))
         self.worker.submit(wb_kipy.read_stackup, done)
 
@@ -668,9 +672,15 @@ class AreasPage(scrolled.ScrolledPanel):
             return
         dev = 100 * (r["z0"] - p["target"]) / p["target"]
         stack = "board stackup" if p["stackup"] == wb_solve.BOARD else p["stackup"]
-        self._show_z(f"Z0 {r['z0']:.2f} \u03a9, target {p['target']:g} \u03a9: {dev:+.1f} %\n"
-                     f"eps_eff {r['eps_eff']:.3f}, {stack}, {p['freq']:g} GHz",
-                     "\n".join(r["notes"]))
+        if r.get("mode") == "diff":
+            self._show_z(f"Zdiff {r['zdiff']:.2f} \u03a9, target {p['target']:g} \u03a9: {dev:+.1f} %\n"
+                         f"Zodd {r['zodd']:.2f}, Zeven {r['zeven']:.2f} \u03a9, eps_eff {r['eps_eff']:.3f}, "
+                         f"{stack}, {p['freq']:g} GHz",
+                         "\n".join(r["notes"]))
+        else:
+            self._show_z(f"Z0 {r['z0']:.2f} \u03a9, target {p['target']:g} \u03a9: {dev:+.1f} %\n"
+                         f"eps_eff {r['eps_eff']:.3f}, {stack}, {p['freq']:g} GHz",
+                         "\n".join(r["notes"]))
 
     def _edit(self, event, kind: str, key: str) -> None:
         """The designer changed a field. ChangeValue and SetStringSelection send no event."""

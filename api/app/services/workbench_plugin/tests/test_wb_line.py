@@ -299,5 +299,82 @@ class SelectionArea(unittest.TestCase):
         self.assertTrue(p.Contains(V(0.13, 0.57)) and p.Contains(V(5.42, 2.22)))
 
 
+@unittest.skipIf(L is None, "needs pcbnew")
+class DiffPairAndOfflineFile(unittest.TestCase):
+    DEMO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "golden", "wb_line_demo.kicad_pcb")
+
+    def _area(self, board, needle):
+        for z in board.Zones():
+            if z.GetIsRuleArea() and needle in z.GetZoneName():
+                return z.GetZoneName(), z.Outline().CloneDropTriangulation()
+        self.fail(f"area {needle!r} not found")
+
+    def test_diff_cpw_vias_stay_outside_the_pair_and_mask_bridges_s(self):
+        import wb_areas as wa
+        b = pcbnew.LoadBoard(self.DEMO)
+        name, area = self._area(b, "class=HS_90")
+        _, p = wa.parameters(name)
+        vias, zones, notes, _tracks, _fixes = L.compute_line(
+            b, p, area, ["HS_IN_P", "HS_IN_N", "HS_OUT_P", "HS_OUT_N"]
+        )
+        self.assertGreater(len(vias), 80)
+        # Straight section y4 = 113.0 (x in 109..120): P at 112.7, N at 113.3 -> no via may sit between P and N
+        for x, y in vias:
+            if 109.0 <= x <= 120.0:
+                self.assertFalse(112.5 <= y <= 113.5, f"via landed between P/N at ({x:.2f}, {y:.2f})")
+            if 125.0 <= x <= 155.0:
+                self.assertFalse(114.5 <= y <= 115.5, f"via landed between P/N at ({x:.2f}, {y:.2f})")
+        # Mask opening spans across the 0.2 mm inner gap s (y = 113.0 at x = 115.0)
+        masks = [z for z in zones if z[0] == "LINE_MASK"]
+        self.assertGreaterEqual(len(masks), 2)
+        covered = any(
+            L._quad([(x * MM, y * MM) for x, y in ring]).Contains(V(115.0, 113.0))
+            for z in masks for ring in z[4]
+        )
+        self.assertTrue(covered, "LINE_MASK must bridge the diff-pair spacing s")
+        # 8-pin U4 (around x=107) must NOT receive a LINE_SERIES keepout, while 4-pin D1 (x=136) does
+        series_xs = [sum(pt[0] for pt in z[4][0]) / len(z[4][0]) for z in zones if z[0] == "LINE_SERIES"]
+        self.assertFalse(any(105.0 <= cx <= 110.0 for cx in series_xs), f"8-pin IC U4 got series keepout: {series_xs}")
+        self.assertTrue(any(134.0 <= cx <= 138.0 for cx in series_xs), f"4-pin ESD D1 missing series keepout: {series_xs}")
+
+    def test_cut_fence_is_wider_than_cut_coplanar_on_diff_cpw(self):
+        import wb_areas as wa
+        b = pcbnew.LoadBoard(self.DEMO)
+        n_cop, a_cop = self._area(b, "class=HS_90")
+        n_fen, a_fen = self._area(b, "class=RF_DIFF")
+        _, z_cop, *_ = L.compute_line(b, wa.parameters(n_cop)[1], a_cop, ["HS_IN_P", "HS_IN_N", "HS_OUT_P", "HS_OUT_N"])
+        _, z_fen, *_ = L.compute_line(b, wa.parameters(n_fen)[1], a_fen, ["RF_DIFF_P", "RF_DIFF_N"])
+        ys_cop = [pt[1] for z in z_cop if z[0] == "LINE_CUT" for ring in z[4] for pt in ring if pt[0] >= 135]
+        ys_fen = [pt[1] for z in z_fen if z[0] == "LINE_CUT" for ring in z[4] for pt in ring if pt[0] >= 135]
+        w_cop = max(ys_cop) - min(ys_cop)
+        w_fen = max(ys_fen) - min(ys_fen)
+        self.assertGreater(w_fen, w_cop + 0.15)
+
+    def test_wb_file_redraws_all_five_lines_and_is_idempotent(self):
+        import shutil
+        import tempfile
+        tools_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import wb_file
+        with tempfile.TemporaryDirectory() as d:
+            for ext in (".kicad_pcb", ".kicad_pro", ".kicad_dru"):
+                shutil.copyfile(os.path.splitext(self.DEMO)[0] + ext, os.path.join(d, "demo" + ext))
+            pcb = os.path.join(d, "demo.kicad_pcb")
+            dru = os.path.join(d, "demo.kicad_dru")
+            removed1, rep1 = wb_file.redraw(pcb)
+            self.assertEqual(removed1, 0)
+            self.assertEqual(len(rep1), 5)
+            with open(dru, encoding="utf-8") as fh:
+                dru_text = fh.read()
+            self.assertIn('(rule "wb:line USB_90 pair"', dru_text)
+            self.assertIn("(priority 10)", dru_text)
+            self.assertIn('(rule "wb:line HS_90 pair"', dru_text)
+            self.assertIn('(rule "wb:line RF_DIFF pair"', dru_text)
+            removed2, rep2 = wb_file.redraw(pcb)
+            self.assertGreater(removed2, 400)
+            self.assertEqual(len(rep2), 5)
+
+
 if __name__ == "__main__":
     unittest.main()

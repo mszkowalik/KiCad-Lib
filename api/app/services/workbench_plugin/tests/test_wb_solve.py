@@ -80,6 +80,24 @@ class Request(unittest.TestCase):
         self.assertEqual(wb_solve.finish_of("HAL lead-free")["thickness_um"], 10)
         self.assertEqual(wb_solve.finish_of("User defined")["thickness_um"], 0)
 
+    def test_diff_and_diff_cpw_requests(self):
+        req = wb_solve.request(
+            params("wb:line class=USB_90 type=diff w=0.23 s=0.15 gap=0.3 ref=In1.Cu mask=closed cut=none fence=off copper=tracks"),
+            CE_STACK, "ENIG",
+        )
+        p = req["params"]
+        self.assertEqual((p["template"], p["w"], p["s"], p["soldermask"], p["via_fence"]), ("diff", 0.23, 0.15, True, False))
+        self.assertEqual((p["signal_layer"], p["reference_layers"], p["cutout_mode"]), ("L1", ["L2"], "remove"))
+
+        req2 = wb_solve.request(
+            params("wb:line class=HS_90 type=diff_cpw w=0.4 s=0.2 gap=0.25 ref=In2.Cu mask=open cut=coplanar fence=on copper=tracks"),
+            CE_STACK, "ENIG",
+        )
+        p2 = req2["params"]
+        self.assertEqual((p2["template"], p2["w"], p2["s"], p2["gap"], p2["soldermask"], p2["via_fence"]),
+                         ("diff_cpw", 0.4, 0.2, 0.25, False, True))
+        self.assertEqual((p2["signal_layer"], p2["reference_layers"], p2["cutout_mode"]), ("L1", ["L3"], "coplanar"))
+
 
 class SolverKeys(unittest.TestCase):
     def test_a_solver_key_does_not_change_the_geometry_name(self):
@@ -111,8 +129,27 @@ class Solve(unittest.TestCase):
         # JLC04161H-7628, cpw, L1 over L3, w 0.65, gap 0.2, mask off, fence 0.1 mm, cut-out to the
         # fence, 2.45 GHz.
         r = self.run_live("wb:line class=SC_50 stackup=JLC04161H-7628 cut=fence freq=2.45")
+        self.assertEqual(r["mode"], "single")
         self.assertAlmostEqual(r["z0"], 50.934, places=2)
         self.assertAlmostEqual(r["eps_eff"], 2.636, places=2)
+
+    def test_diff_and_diff_cpw_solve_results(self):
+        r_diff = self.run_live(
+            "wb:line class=USB_90 type=diff w=0.23 s=0.15 gap=0.3 ref=In1.Cu mask=closed cut=none fence=off "
+            "copper=tracks freq=0.48 stackup=JLC04161H-7628"
+        )
+        self.assertEqual(r_diff["mode"], "diff")
+        self.assertAlmostEqual(r_diff["zdiff"], 90.315, places=1)
+        self.assertAlmostEqual(r_diff["zdiff"], 2 * r_diff["zodd"], places=2)
+        self.assertGreater(r_diff["zeven"], r_diff["zodd"])
+
+        r_cpw = self.run_live(
+            "wb:line class=HS_90 type=diff_cpw w=0.4 s=0.2 gap=0.25 ref=In2.Cu mask=open cut=coplanar fence=on "
+            "copper=tracks freq=2.4 stackup=JLC04161H-7628"
+        )
+        self.assertEqual(r_cpw["mode"], "diff")
+        self.assertAlmostEqual(r_cpw["zdiff"], 90.837, places=1)
+        self.assertAlmostEqual(r_cpw["zdiff"], 2 * r_cpw["zodd"], places=2)
 
     def test_a_newer_request_stops_the_older_one(self):
         live = wb_solve.Live()

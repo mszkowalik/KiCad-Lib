@@ -199,11 +199,30 @@ Each redraw is two KiCad Undo entries: the items, then their group.
 
 ### Controlled-impedance lines
 
-A `wb:line` area applies to a whole net class, for example `wb:line class=SC_50`.
+A `wb:line` area applies to a whole net class, for example `wb:line class=SC_50`
+or `wb:line class=USB_90 type=diff_cpw w=0.4 s=0.2 gap=0.25`.
 The schematic assigns the nets to the class. The parameter names follow the field
-solver of the platform: `w`, `gap`, `layer`, `ref`, `type`, the mask, the
-cut-out and the fence. The panel solves the impedance of the line on your
-computer: see "Live impedance" below.
+solver of the platform: `w`, `s` (differential pair spacing), `gap`, `layer`,
+`ref`, `type` (`cpw`, `microstrip`, `diff`, `diff_cpw`), the mask, the cut-out
+and the fence. The panel solves the impedance of the line on your computer: see
+"Live impedance" below.
+
+For differential types (`diff`, `diff_cpw`):
+
+* **Add: Line** detects differential-pair nets (`+`/`-` or `_P`/`_N` pairs) in
+  the selected net class and starts the area as `type=diff_cpw` with
+  `copper=tracks`, `target=90`, and the class's differential width and gap.
+* The solder mask opening, the intermediate layer cut-out and the outer via
+  fence bridge the pair spacing `s`, so the mask and cut-out span both traces
+  continuously and fence vias sit only on the outside of the pair (never
+  between P and N).
+* The `.kicad_dru` block writes both the class-to-other clearance (`gap`) and a
+  higher-priority (`priority 10`) pair clearance (`s`) between nets of the
+  class, and updates the net class's differential pair width and gap.
+* Large ICs and connectors (> 6 pads) are skipped by series-part keepouts so
+  coupled pair pins do not place a keepout across the component body; 2-pin
+  resistors/capacitors, 4-pin common-mode chokes and 6-pin ESD arrays keep
+  their keepout.
 
 1. Route a thin guide track for each connection of the class: a track no wider
    than `guide` (0.25 mm). End it in the pads. The board rules must allow the
@@ -249,6 +268,9 @@ under the Line section:
 Z0 49.70 Ω, target 50 Ω: -0.6 %
 eps_eff 2.695, board stackup, 2.4 GHz
 ```
+
+For `type=diff` and `type=diff_cpw`, it shows `Zdiff` against `target` and
+`Zodd`, `Zeven` and `eps_eff` below it.
 
 The panel solves again 0.5 s after you change a value. A value that you type
 counts before you click **Apply**, so you can try a width first. A solve takes 2
@@ -322,9 +344,10 @@ that class, and says so in the log.
 ```
 
 It removes what each area drew before, from the group `wb:<area UUID>`, and
-draws it again. It never removes an item outside such a group. It skips a
-`wb:line` area, because the net classes come from the open project: draw it
-with the panel.
+draws it again (`wb:edge`, `wb:pour`, and `wb:line`). It never removes an item
+outside such a group. For `wb:line` areas, it reads net-class assignments and
+patterns from the `.kicad_pro` beside the board and updates the net class and
+`.kicad_dru` block (pass `--no-rules` to leave them unchanged).
 
 ## Limits
 
@@ -369,7 +392,7 @@ with the panel.
 | `wb_kipy.py` | Reads and draws the Workbench areas of the open board through the KiCad IPC API. |
 | `wb_panel.py` | The Areas tab of the panel. |
 | `tools/gloss_file.py` | The same engine on a board file, through `pcbnew`. |
-| `tools/wb_file.py` | Draws the Workbench areas (`wb:edge`, `wb:pour`) of a board file. |
+| `tools/wb_file.py` | Draws every Workbench area (`wb:edge`, `wb:pour`, `wb:line`) of a board file. |
 | `tools/make_icons.py` | Draws the toolbar icons and the package icon. |
 | `tests/` | `python3 -m unittest discover -s tests`, from this folder. |
 | `wb_line.py` | The `wb:line` generator. |
