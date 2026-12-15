@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-15 (Web — głośne dźwięki skanowania)
+
+- **Loud confirmation and failure sounds across scanning (`ScanList`, `ScanGroup`, `ShipmentDetail`) and bench verdicts (`flasher/sound.ts`).**
+  - Raised output loudness substantially via sustained envelopes, speaker-friendly harmonic spectra (`triangle` + octave `sine` for PASS; layered `311 Hz` sawtooth + `233 Hz` square 3-pulse alarm for FAIL), and a `DynamicsCompressorNode` limiter so sounds carry cleanly across a room without clipping.
+  - Added automatic `AudioContext` unlock on first key/pointer gesture (`unlockAudio`) and `resume()` waiting so the first barcode scan never loses its sound.
+  - Every valid scan (including upgrading a ticked item to scanned and warranty replacement scans) now plays the loud success chime.
+  - Every scan error or alert — refused code, duplicate code, already-packed code, empty/duplicate paste, network/API check error, preview/apply/pack/unpack error, shortage/problem banner, and fast consecutive scans — plays the loud failure buzzer.
+
 ## 2026-12-12 (Layout Workbench 1.4.0)
 
 - **Differential pair support in `wb:line` (`type=diff` and `type=diff_cpw`).** Added the pair

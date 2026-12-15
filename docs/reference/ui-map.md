@@ -70,7 +70,7 @@ has few jobs.
 8. **Every delete asks first**, and it names what goes. Rules are in
    [web-ui.md](web-ui.md).
 9. **A scanner never meets a dialog.** It types a code and Enter, and a dialog would
-   lose the next code. A wrong code is a row and a sound. The box keeps the focus.
+   lose the next code. Every valid scan plays a loud confirmation chime; any error, duplicate, or alert plays a loud failure buzzer. The box keeps the focus.
 10. **A batch is a board.** A step is a field, and the order of the fields is the order
     of the work. A new step kind is a new kind of field, not a new tab.
 11. **The bench link only presets.** It opens the bench with the settings chosen. The

@@ -38,6 +38,7 @@ import { useDialog } from "../components/Dialog";
 import Field, { FieldRow } from "../components/Field";
 import FoldSection, { StatChip } from "../components/FoldSection";
 import { ScanBox, useScanList, type Scan, type ScanBoxHandle } from "../components/ScanList";
+import { playVerdict } from "../flasher/sound";
 import { BackLink, ErrorBanner, Spinner, StatusPill } from "../components/Ui";
 import { localWhen, today, plural } from "../format";
 import { useLoad } from "../components/useLoad";
@@ -353,6 +354,7 @@ function PackCard({ sh, onChange }: { sh: Detail; onChange: (s: Detail) => void 
       onChange(r);
     } catch (err) {
       setError(errorMessage(err));
+      playVerdict("fail");
       recheckAll();
     } finally {
       setBusy(false);
@@ -373,6 +375,7 @@ function PackCard({ sh, onChange }: { sh: Detail; onChange: (s: Detail) => void 
       list.add(back, "scanned");
     } catch (err) {
       setError(errorMessage(err));
+      playVerdict("fail");
     } finally {
       setBusy(false);
       box.current?.focus();
@@ -394,8 +397,10 @@ function PackCard({ sh, onChange }: { sh: Detail; onChange: (s: Detail) => void 
     setError(null);
     try {
       onChange(await markShipmentReplacement(sh.id, d.device_id, code));
+      if (code) playVerdict("pass");
     } catch (err) {
       setError(errorMessage(err));
+      playVerdict("fail");
     } finally {
       setBusy(false);
       box.current?.focus();

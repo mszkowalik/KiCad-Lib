@@ -18,7 +18,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 
 import { errorMessage } from "../api";
-import { playVerdict } from "../flasher/sound";
+import { playVerdict, unlockAudio } from "../flasher/sound";
 import { parseScanSheet } from "../scanSheet";
 import AutoTextarea from "./AutoTextarea";
 import Field from "./Field";
@@ -83,6 +83,15 @@ export function useScanList<C>({ storageKey, check, codeOf, isOk, describe, take
   opts.current = { check, codeOf, isOk, describe };
   /** The last code scanned by hand: its answer is what the line under the box says. */
   const lastScan = useRef<string | null>(null);
+  /** Codes actively scanned/pasted that are awaiting a pass/fail sound once checked. */
+  const pendingAudio = useRef<Set<string>>(new Set());
+  /** True when a pasted batch also contained skipped/taken codes so the batch ends with fail. */
+  const batchWarn = useRef(false);
+
+  const setNoticeWithAlert = useCallback((next: ScanNotice | null) => {
+    setNotice(next);
+    if (next && (next.tone === "err" || next.tone === "warn")) playVerdict("fail");
+  }, []);
 
   useEffect(() => {
     try {
@@ -111,15 +120,30 @@ export function useScanList<C>({ storageKey, check, codeOf, isOk, describe, take
         const by = new Map(res.map((r) => [code(r), r]));
         setScans((ss) => ss.map((s) => (s.state === "checking" && by.has(s.code)
           ? { ...s, state: "done", check: by.get(s.code) } : s)));
-        if (res.some((r) => !ok(r) && lastScan.current === code(r))) playVerdict("fail");
+        const announced = pending.filter((c) => pendingAudio.current.has(c));
+        for (const c of announced) pendingAudio.current.delete(c);
+        if (announced.length) {
+          const hadWarn = batchWarn.current;
+          batchWarn.current = false;
+          const failed = hadWarn || announced.some((c) => {
+            const r = by.get(c);
+            if (!r || !ok(r)) return true;
+            const n = say(r);
+            return n.tone === "err" || n.tone === "warn";
+          });
+          playVerdict(failed ? "fail" : "pass");
+        }
         const last = lastScan.current ? by.get(lastScan.current) : undefined;
         if (last) setNotice(say(last));
       })
       .catch((err) => {
+        for (const c of pending) pendingAudio.current.delete(c);
+        batchWarn.current = false;
         const msg = errorMessage(err);
         setScans((ss) => ss.map((s) => (s.state === "checking" && want.has(s.code)
           ? { ...s, state: "error", error: msg } : s)));
         setNotice({ tone: "err", text: msg });
+        playVerdict("fail");
       })
       .finally(() => {
         inflight.current = false;
@@ -145,6 +169,7 @@ export function useScanList<C>({ storageKey, check, codeOf, isOk, describe, take
 
   /** One code from the scanner, taken as typed. */
   const scan = useCallback((raw: string) => {
+    unlockAudio();
     const code = raw.trim();
     if (!code) return;
     const have = current.current.find((s) => s.code === code);
@@ -153,29 +178,83 @@ export function useScanList<C>({ storageKey, check, codeOf, isOk, describe, take
       if (have.how === "list") {
         // Ticked before, seen now: a scan is an observation, a tick a statement.
         setScans((ss) => ss.map((s) => (s.code === code ? { ...s, how: "scanned" } : s)));
-        setNotice({ tone: "ok", text: `${code} was ticked, and is now scanned.` });
+        if (have.state === "error") {
+          setNotice({ tone: "err", text: `${code}: ${have.error ?? "check failed"}` });
+          playVerdict("fail");
+        } else if (have.check && !opts.current.isOk(have.check)) {
+          setNotice(opts.current.describe(have.check));
+          playVerdict("fail");
+        } else if (have.state === "done") {
+          setNotice({ tone: "ok", text: `${code} was ticked, and is now scanned.` });
+          playVerdict("pass");
+        } else {
+          pendingAudio.current.add(code);
+          setNotice({ tone: "ok", text: `${code} was ticked, and is now scanned.` });
+        }
       } else {
         setNotice({ tone: "warn", text: `${code} is already in the list. Not added again.` });
+        playVerdict("fail");
       }
       return;
     }
     if (!taken?.(code)) {
       lastScan.current = code;
+      pendingAudio.current.add(code);
       setNotice(null);
+      add([code], "scanned");
+    } else {
+      lastScan.current = null;
+      add([code], "scanned");
+      playVerdict("fail");
     }
-    add([code], "scanned");
   }, [add, taken]);
 
   /** A pasted list: a scanner's CSV export. */
-  const paste = useCallback((text: string) => add(parseScanSheet(text), "scanned"), [add]);
+  const paste = useCallback((text: string) => {
+    unlockAudio();
+    const parsed = parseScanSheet(text);
+    const unique = [...new Set(parsed)];
+    if (!unique.length) {
+      setNotice({ tone: "warn", text: "No codes found in pasted text." });
+      playVerdict("fail");
+      return;
+    }
+    const have = new Set(current.current.map((s) => s.code));
+    const fresh = unique.filter((c) => !have.has(c) && !taken?.(c));
+    const shut = unique.filter((c) => taken?.(c));
+    for (const c of fresh) pendingAudio.current.add(c);
+    if (!fresh.length) {
+      if (shut.length) {
+        add(unique, "scanned");
+      } else {
+        setNotice({
+          tone: "warn",
+          text: `${unique.length === 1 ? `${unique[0]} is` : `${unique.length} codes are`} already in the list. Not added again.`,
+        });
+      }
+      playVerdict("fail");
+      return;
+    }
+    if (shut.length) batchWarn.current = true;
+    add(unique, "scanned");
+  }, [add, taken]);
 
-  const remove = useCallback((code: string) => setScans((ss) => ss.filter((s) => s.code !== code)), []);
+  const remove = useCallback((code: string) => {
+    pendingAudio.current.delete(code);
+    setScans((ss) => ss.filter((s) => s.code !== code));
+  }, []);
   const removeWhere = useCallback((test: (s: Scan<C>) => boolean) => setScans((ss) => ss.filter((s) => !test(s))), []);
-  const clear = useCallback(() => { setScans([]); setNotice(null); lastScan.current = null; }, []);
+  const clear = useCallback(() => {
+    pendingAudio.current.clear();
+    batchWarn.current = false;
+    setScans([]);
+    setNotice(null);
+    lastScan.current = null;
+  }, []);
   /** Ask again: a step changed what each device can take. */
   const recheck = useCallback(() => setScans((ss) => ss.map((s) => ({ code: s.code, state: "pending", how: s.how }))), []);
 
-  return { scans, notice, setNotice, add, scan, paste, remove, removeWhere, clear, recheck };
+  return { scans, notice, setNotice: setNoticeWithAlert, add, scan, paste, remove, removeWhere, clear, recheck };
 }
 
 export interface ScanBoxHandle {
@@ -212,17 +291,22 @@ export const ScanBox = forwardRef<ScanBoxHandle, {
             autoComplete="off"
             spellCheck={false}
             placeholder={placeholder ?? "scan, then Enter"}
-            onFocus={() => setFocused(true)}
+            onFocus={() => {
+              unlockAudio();
+              setFocused(true);
+            }}
             onBlur={() => setFocused(false)}
             onChange={(e) => setCode(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
+                unlockAudio();
                 onScan(code);
                 setCode("");
               }
             }}
             onPaste={(e) => {
+              unlockAudio();
               const text = e.clipboardData.getData("text");
               if (/\s/.test(text.trim())) {
                 e.preventDefault();

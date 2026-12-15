@@ -28,6 +28,7 @@ import {
   type StepsPlan,
 } from "../../api";
 import { pln, today, plural } from "../../format";
+import { playVerdict } from "../../flasher/sound";
 import AutoTextarea from "../AutoTextarea";
 import DataTable from "../DataTable";
 import { useDialog } from "../Dialog";
@@ -134,9 +135,14 @@ export default function ScanGroup({ run, view, group, onChanged }: {
   });
   const preview = async () => {
     setBusy(true); setError(null);
-    try { setPlan(await craftSteps(run.id, body(true))); }
-    catch (err) { setError(errorMessage(err)); }
-    finally { setBusy(false); }
+    try {
+      const next = await craftSteps(run.id, body(true));
+      setPlan(next);
+      if (next.steps.some((p) => p.shortages.length || p.problems.length)) playVerdict("fail");
+    } catch (err) {
+      setError(errorMessage(err));
+      playVerdict("fail");
+    } finally { setBusy(false); }
   };
   const apply = async () => {
     setBusy(true); setError(null);
@@ -151,6 +157,7 @@ export default function ScanGroup({ run, view, group, onChanged }: {
       group.recheck();
     } catch (err) {
       setError(errorMessage(err));
+      playVerdict("fail");
     } finally {
       setBusy(false);
       group.focus();
