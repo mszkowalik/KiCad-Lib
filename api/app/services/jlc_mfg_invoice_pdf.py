@@ -260,7 +260,7 @@ def attach(db: Session, doc: M.RunCostDocument, *, force: bool = False, actor: s
         return {"document_id": doc.id, "status": "skipped", "reason": "the document already has a PDF"}
     data = jlc_web.get_manufacturing_invoice(db, batch, reveal=True)
     warnings = _check(doc, data)
-    a = document_files.add(db, doc, filename(doc, batch), "application/pdf", render(data))
+    a = document_files.add(db, doc, filename(doc, batch), "application/pdf", render(data), make_primary=True)
     audit(db, "jlc.manufacturing.invoice_pdf", "run_attachment", a.id,
           {"document_id": doc.id, "batch": batch, "filename": a.filename, "size_bytes": a.size_bytes,
            "warnings": warnings}, actor=actor)

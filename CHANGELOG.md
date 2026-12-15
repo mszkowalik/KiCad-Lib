@@ -1,5 +1,28 @@
 # Changelog
 
+## 2026-12-15 (Faktury: walidacja + Biała Lista MF, PDF FA(3), MCP 2.2.0, korekta paid_date)
+
+- **Walidacja faktur i Biała Lista MF (`services/invoice_validation.py`):** nowe endpointy
+  `GET /api/ksef/inbox/{ksef_id}/validate` (narzędzie MCP `validate_ksef_invoice`),
+  `POST /api/invoices/validate` (plik PDF/XML, narzędzie MCP `validate_invoice_file`) oraz
+  `POST /api/invoices/validate-data` (narzędzie MCP `validate_invoice_data`). Sprawdzają sumę
+  kontrolną NIP, pomieszanie 7Sigma/9Sigma i „sp. z o.o.”, arytmetykę pozycji oraz `P_15` dla
+  XML FA(3) i status VAT + rachunki na Białej Liście MF (z cache dziennym).
+- **Wizualizacja PDF dla XML KSeF FA(3) z kodem QR KOD I:** nowy endpoint
+  `GET /api/ksef/inbox/{ksef_id}/pdf` (PyMuPDF + `segno`, bez Chrome i `qrencode`) oraz fallback
+  z zapisanego XML na `GET /api/sales-invoices/{invoice_id}/pdf` (w tym obsługa walut obcych,
+  zapłat częściowych i zamówień `ZAL`).
+- **Załączniki i pliki binarne (`mcp_server/server.py` v2.2.0 + `mcp_remote.py`):**
+  `POST /api/run-documents/{doc_id}/attachment` i `attach_invoice_file` domyślnie nie nadpisują
+  już istniejącego głównego załącznika (`attachment_id`) — dodano parametr `make_primary`.
+  Dodano narzędzia MCP `upload_customs_xml` (`POST /api/customs-documents`),
+  `validate_invoice_file` i `download_platform_file` (zapis tylko dla HTTP 2xx; ta sama ochrona
+  dodana do `api_request(save_to=...)`).
+- **Bezpieczna korekta daty/statusu zapłaty na fakturach wystawionych i zaliczkowych:**
+  `POST /api/sales-invoices/{invoice_id}/paid` obsługuje teraz `force: true` (oraz `paid: false`),
+  a `PATCH /api/sales-invoices/{invoice_id}` z samym polem `payment` aktualizuje pola płatności
+  bez naruszania niezmiennej treści dokumentu.
+
 ## 2026-12-15 (Web — głośne dźwięki skanowania)
 
 - **Loud confirmation and failure sounds across scanning (`ScanList`, `ScanGroup`, `ShipmentDetail`) and bench verdicts (`flasher/sound.ts`).**

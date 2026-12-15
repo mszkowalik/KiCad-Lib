@@ -98,7 +98,7 @@ TOKEN, TOKEN_SOURCE = _read_token()
 
 # The script's own version, reported as serverInfo.version. Raise it when this
 # file changes, so a stale install can be told from a current one.
-SERVER_VERSION = "2.1.0"
+SERVER_VERSION = "2.2.0"
 
 
 def _log(msg: str) -> None:
@@ -215,9 +215,9 @@ async def _upload_model3d(args: dict) -> str:
         return f"rel_path {rel!r} must not contain '..'."
 
     data = src.read_bytes()
-    async with httpx.AsyncClient(timeout=900.0) as client:
+    async with _client(900.0) as client:
         r = await client.post(
-            f"{API_URL}/api/models3d/upload",
+            "/api/models3d/upload",
             params={"rel_path": rel},
             headers=_headers(),
             files={"file": (src.name, data, "application/octet-stream")},
@@ -241,7 +241,10 @@ ATTACH_INVOICE_FILE = types.Tool(
         "File the original of a supplier invoice (PDF, KSeF XML or a scan) from THIS "
         "machine with its supplier document on the platform, so the money and its "
         "evidence sit together. Use it after create_supplier_invoice or "
-        "import_ksef_invoice. Reads the file locally: pass a path, never file content."
+        "import_ksef_invoice. When the document already has a primary attachment, "
+        "the existing primary is preserved unless make_primary=true (so adding AWB, "
+        "proforma or commercial invoice never overwrites the main invoice PDF or ZC429). "
+        "Reads the file locally: pass a path, never file content."
     ),
     inputSchema={
         "type": "object",
@@ -249,6 +252,11 @@ ATTACH_INVOICE_FILE = types.Tool(
             "document_id": {"type": "integer", "description": "The supplier document's id."},
             "file_path": {"type": "string",
                           "description": "Path to the .pdf/.xml/.png/.jpg on this machine (~ is expanded)."},
+            "make_primary": {
+                "type": "boolean",
+                "description": "If true, make this file the document's primary attachment (attachment_id). "
+                               "Default false: keep any existing primary attachment untouched.",
+            },
         },
         "required": ["document_id", "file_path"],
         "additionalProperties": False,
@@ -263,12 +271,159 @@ async def _attach_invoice_file(args: dict) -> str:
     if src.suffix.lower() not in ATTACH_SUFFIXES:
         return f"{src.name}: an invoice original is one of {', '.join(ATTACH_SUFFIXES)}."
     doc = int(args.get("document_id") or 0)
-    async with httpx.AsyncClient(timeout=300.0) as client:
-        r = await client.post(f"{API_URL}/api/run-documents/{doc}/attachment", headers=_headers(),
-                              files={"file": (src.name, src.read_bytes(), "application/octet-stream")})
+    params = {}
+    if "make_primary" in args and args["make_primary"] is not None:
+        params["make_primary"] = "true" if bool(args["make_primary"]) else "false"
+    async with _client(300.0) as client:
+        r = await client.post(
+            f"/api/run-documents/{doc}/attachment",
+            params=params or None,
+            headers=_headers(),
+            files={"file": (src.name, src.read_bytes(), "application/octet-stream")},
+        )
     if r.status_code != 200:
         return f"Upload failed: HTTP {r.status_code} — {r.text[:500]}"
     return json.dumps({**r.json(), "source_file": str(src)}, indent=1)
+
+
+UPLOAD_CUSTOMS_XML = types.Tool(
+    name="upload_customs_xml",
+    description=(
+        "Upload a certified customs declaration XML (ZC299, ZC299H7 or ZC429) from THIS "
+        "machine to POST /api/customs-documents, creating or returning the customs document "
+        "that records import VAT. Reads the XML file locally: pass a path, never file content."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "file_path": {"type": "string",
+                          "description": "Path to the .xml customs declaration on this machine (~ is expanded)."},
+            "received_date": {"type": "string",
+                              "description": "Optional YYYY-MM-DD date the declaration reached the importer."},
+        },
+        "required": ["file_path"],
+        "additionalProperties": False,
+    },
+)
+
+
+async def _upload_customs_xml(args: dict) -> str:
+    src = Path(str(args.get("file_path") or "").strip()).expanduser()
+    if not src.is_file():
+        return f"No file at {src} — pass a path on the machine running this MCP server."
+    if src.suffix.lower() != ".xml":
+        return f"{src.name}: a certified customs declaration must be an .xml file."
+    received = str(args.get("received_date") or "").strip()
+    async with _client(300.0) as client:
+        r = await client.post(
+            "/api/customs-documents",
+            headers=_headers(),
+            data={"received_date": received},
+            files={"file": (src.name, src.read_bytes(), "application/xml")},
+        )
+    if r.status_code != 200:
+        return f"Upload failed: HTTP {r.status_code} — {r.text[:500]}"
+    return json.dumps({**r.json(), "source_file": str(src)}, indent=1)
+
+
+VALIDATE_INVOICE_FILE = types.Tool(
+    name="validate_invoice_file",
+    description=(
+        "Validate a local invoice PDF or KSeF FA(3) XML file on THIS machine via Henry's "
+        "POST /api/invoices/validate: NIP checksums, 7Sigma/9Sigma mix-up detection (NIP vs "
+        "company name / sp. z o.o.), MF VAT White List status & bank account match, and FA(3) "
+        "arithmetic. Reads the file locally: pass a path, never file content."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "file_path": {"type": "string",
+                          "description": "Path to the .pdf or .xml invoice on this machine (~ is expanded)."},
+            "check_whitelist": {"type": "boolean",
+                                "description": "Check seller NIP & bank accounts on MF White List. Default true."},
+            "on_date": {"type": "string",
+                        "description": "Optional YYYY-MM-DD date for MF White List lookup (default today)."},
+        },
+        "required": ["file_path"],
+        "additionalProperties": False,
+    },
+)
+
+
+async def _validate_invoice_file(args: dict) -> str:
+    src = Path(str(args.get("file_path") or "").strip()).expanduser()
+    if not src.is_file():
+        return f"No file at {src} — pass a path on the machine running this MCP server."
+    suf = src.suffix.lower()
+    if suf not in (".pdf", ".xml"):
+        return f"{src.name}: expected a .pdf or .xml file."
+    check_wl = "true" if args.get("check_whitelist", True) else "false"
+    on_date = str(args.get("on_date") or "").strip()
+    ctype = "application/xml" if suf == ".xml" else "application/pdf"
+    async with _client(120.0) as client:
+        r = await client.post(
+            "/api/invoices/validate",
+            headers=_headers(),
+            data={"check_whitelist": check_wl, "on_date": on_date},
+            files={"file": (src.name, src.read_bytes(), ctype)},
+        )
+    if r.status_code != 200:
+        return f"Validation failed: HTTP {r.status_code} — {r.text[:500]}"
+    return json.dumps({**r.json(), "source_file": str(src)}, ensure_ascii=False, indent=1)
+
+
+DOWNLOAD_PLATFORM_FILE = types.Tool(
+    name="download_platform_file",
+    description=(
+        "Download a binary file from Henry (PDF or XML of a sales invoice, KSeF inbox PDF/XML, "
+        "or supplier document attachment) to a local file path on THIS machine. Only writes the "
+        "file on HTTP 2xx so an error response never corrupts the destination."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "path": {
+                "type": "string",
+                "description": "API path under /api/, e.g. '/api/ksef/inbox/12/pdf', "
+                               "'/api/ksef/inbox/12/xml', '/api/sales-invoices/42/pdf', "
+                               "'/api/run-attachments/99'.",
+            },
+            "save_to": {"type": "string",
+                        "description": "Destination file path on this machine (~ is expanded)."},
+            "query": {"type": "object", "description": "Optional query parameters."},
+        },
+        "required": ["path", "save_to"],
+        "additionalProperties": False,
+    },
+)
+
+
+async def _download_platform_file(args: dict) -> str:
+    import hashlib
+
+    path = "/" + str(args.get("path") or "").strip().lstrip("/")
+    if not path.startswith("/api/") or ".." in path.split("/") or "://" in path:
+        return f"{path!r}: only a path under /api/ is allowed."
+    save_to = str(args.get("save_to") or "").strip()
+    if not save_to:
+        return "save_to is required."
+    async with _client(300.0) as client:
+        r = await client.get(path, params=args.get("query") or None, headers=_headers())
+    if r.status_code < 200 or r.status_code >= 300:
+        detail = r.text[:500]
+        if r.status_code == 401:
+            detail += f" — {_TOKEN_HELP}"
+        return f"Download failed: HTTP {r.status_code} GET {path} — {detail}"
+    dst = Path(save_to).expanduser()
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(r.content)
+    return json.dumps({
+        "status": r.status_code,
+        "path": str(dst),
+        "content_type": r.headers.get("content-type", ""),
+        "size_bytes": len(r.content),
+        "sha256": hashlib.sha256(r.content).hexdigest(),
+    }, indent=1)
 
 
 # ------------------------------------------------ the general API tools (0088)
@@ -418,10 +573,12 @@ async def _api_request(args: dict) -> str:
         head += f" — {_TOKEN_HELP}"
     save_to = str(args.get("save_to") or "").strip()
     if save_to:
-        dst = Path(save_to).expanduser()
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_bytes(r.content)
-        return f"{head}\n{r.headers.get('content-type', '')}, {len(r.content)} bytes written to {dst}"
+        if 200 <= r.status_code < 300:
+            dst = Path(save_to).expanduser()
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(r.content)
+            return f"{head}\n{r.headers.get('content-type', '')}, {len(r.content)} bytes written to {dst}"
+        return f"{head} (not saved to {save_to})\n{r.text[:2000]}"
     ctype = r.headers.get("content-type", "")
     if "json" in ctype:
         text = json.dumps(r.json(), ensure_ascii=False, separators=(",", ":"))
@@ -437,10 +594,15 @@ async def _api_request(args: dict) -> str:
 
 
 # name -> (schema, handler). Everything not in here is proxied to the API.
-LOCAL_TOOLS = {UPLOAD_MODEL3D.name: (UPLOAD_MODEL3D, lambda a: _upload_model3d(a)),
-               ATTACH_INVOICE_FILE.name: (ATTACH_INVOICE_FILE, lambda a: _attach_invoice_file(a)),
-               API_ROUTES.name: (API_ROUTES, lambda a: _api_routes(a)),
-               API_REQUEST.name: (API_REQUEST, lambda a: _api_request(a))}
+LOCAL_TOOLS = {
+    UPLOAD_MODEL3D.name: (UPLOAD_MODEL3D, lambda a: _upload_model3d(a)),
+    ATTACH_INVOICE_FILE.name: (ATTACH_INVOICE_FILE, lambda a: _attach_invoice_file(a)),
+    UPLOAD_CUSTOMS_XML.name: (UPLOAD_CUSTOMS_XML, lambda a: _upload_customs_xml(a)),
+    VALIDATE_INVOICE_FILE.name: (VALIDATE_INVOICE_FILE, lambda a: _validate_invoice_file(a)),
+    DOWNLOAD_PLATFORM_FILE.name: (DOWNLOAD_PLATFORM_FILE, lambda a: _download_platform_file(a)),
+    API_ROUTES.name: (API_ROUTES, lambda a: _api_routes(a)),
+    API_REQUEST.name: (API_REQUEST, lambda a: _api_request(a)),
+}
 
 
 async def list_tools(_ctx, _params) -> types.ListToolsResult:

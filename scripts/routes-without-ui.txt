@@ -11,6 +11,10 @@ GET /api/kicad/pcm/repository.json  KiCad's Plugin and Content Manager reads it.
 GET /api/kicad/pcm/{filename}  KiCad's Plugin and Content Manager downloads packages.
 POST /api/kicad/pcm/models-delta  The KiCad sync plugin.
 POST /api/components/{comp_id}/jlc-placement/measure  An agent over MCP (measure_jlc_placement): it supplies JLC's land from easyeda2kicad, which the browser cannot fetch.
+GET /api/ksef/inbox/{ksef_id}/pdf  An agent over MCP (download_platform_file / api_request) downloads the A4 FA(3) PDF visualization with KOD I QR code.
+GET /api/ksef/inbox/{ksef_id}/validate  An agent over MCP (validate_ksef_invoice) validates a KSeF inbox XML (NIP, 7Sigma/9Sigma mix-ups, FA(3) arithmetic, MF White List).
+POST /api/invoices/validate  An agent over MCP (validate_invoice_file) validates a local PDF or FA(3) XML invoice (replaces 7sigma.py kontrola).
+POST /api/invoices/validate-data  An agent over MCP (validate_invoice_data) validates structured invoice fields or extracted text against MF White List.
 
 # The UI reaches the same function through another route
 PATCH /api/run-documents/{doc_id}  The invoice page saves the header with its lines, through PATCH .../lines. The MCP server uses this one.

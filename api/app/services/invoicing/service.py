@@ -334,6 +334,14 @@ def update(db: Session, inv: M.SalesInvoice, fields: dict) -> M.SalesInvoice:
     * **A payment recorded with `mark_paid` stays** unless `payment` is sent.
     """
     if not (inv.status == "draft" or inv.kind == "proforma"):
+        # Payment bookkeeping (`paid` / `paid_date`) on an issued invoice —
+        # including an advance invoice already settled or corrected — is safe
+        # to update when ONLY `payment` is sent: the issued legal document body
+        # stays untouched, just as in `mark_paid`.
+        if inv.status != "cancelled" and set(fields) == {"payment"} and isinstance(fields.get("payment"), dict):
+            p = fields["payment"]
+            is_paid = bool(p.get("paid", True))
+            return mark_paid(db, inv, p.get("paid_date") or "", paid=is_paid, force=True)
         raise HTTPException(409, f"{inv.number} is {inv.status}: an issued invoice is changed by a "
                                  "correction, never in place")
     b = copy.deepcopy(inv.body or {})
@@ -469,15 +477,30 @@ def issue(db: Session, inv: M.SalesInvoice, *, ksef_number: str, xml: bytes | No
     return inv
 
 
-def mark_paid(db: Session, inv: M.SalesInvoice, paid_date: str) -> M.SalesInvoice:
-    """The money arrived. Bookkeeping on the platform's record; the issued
-    document does not change. An invoice already paid is refused, and a
-    document imported from the script keeps the amount due it printed."""
+def mark_paid(db: Session, inv: M.SalesInvoice, paid_date: str = "", *,
+              paid: bool = True, force: bool = False) -> M.SalesInvoice:
+    """The money arrived (or its recorded payment date is corrected).
+    Bookkeeping on the platform's record; the issued legal document body does
+    not change. An invoice already paid is refused unless `force=True` — which
+    safely updates payment status/date even on settled or corrected advance
+    invoices. A document imported from the script keeps the amount due it
+    printed."""
+    if inv.status == "cancelled":
+        raise HTTPException(409, f"{inv.number} is cancelled")
+    if not paid:
+        if not force:
+            raise HTTPException(409, "clearing payment status requires force=true")
+        inv.paid, inv.paid_date = False, ""
+        if not (inv.source or "").startswith("script"):
+            inv.amount_due = (A.d2(correction_difference(inv)["gross"]) if inv.kind == "correction"
+                              else inv.gross_total)
+        db.flush()
+        return inv
     try:
         day = date.fromisoformat((paid_date or "")[:10]).isoformat()
     except ValueError as e:
         raise HTTPException(422, "paid_date must be an ISO date") from e
-    if inv.paid:
+    if inv.paid and not force:
         raise HTTPException(409, f"{inv.number} is already paid ({inv.paid_date or 'date not recorded'})")
     inv.paid, inv.paid_date = True, day
     if not (inv.source or "").startswith("script"):

@@ -134,7 +134,57 @@ def parse(xml: bytes) -> dict:
     pl = fa.find("Platnosc")
     paid = _t(pl, "Zaplacono") == "1"
     terms = [t.text for t in pl.findall("TerminPlatnosci/Termin")] if pl is not None else []
+    partial = []
+    if pl is not None:
+        for z in pl.findall("ZaplataCzesciowa"):
+            amt = _dec(z, "KwotaZaplatyCzesciowej")
+            if amt is not None:
+                partial.append({
+                    "amount": str(d2(amt)),
+                    "date": _t(z, "DataZaplatyCzesciowej") or "",
+                    "method": FORMS.get(_t(z, "FormaPlatnosci") or "", ""),
+                })
+    method = ""
+    if pl is not None:
+        method = FORMS.get(_t(pl, "FormaPlatnosci") or "", "") or (_t(pl, "PlatnoscInna/OpisPlatnosci") or "")
+        if not method and partial:
+            method = partial[0].get("method") or ""
     rb = pl.find("RachunekBankowy") if pl is not None else None
+    order = None
+    zam = fa.find("Zamowienie")
+    if zam is not None:
+        z_rows = []
+        for idx, w in enumerate(zam.findall("ZamowienieWiersz"), 1):
+            rate = (_t(w, "P_12Z") or "").strip()
+            pct = Decimal(rate) if rate in PERCENT else None
+            q = _dec(w, "P_8BZ")
+            qty = Decimal(1) if q is None else q
+            un = _dec(w, "P_9AZ")
+            z_net = _dec(w, "P_11NettoZ")
+            z_vat = _dec(w, "P_11VatZ")
+            if z_net is None and un is not None:
+                z_net = d2(un * qty)
+            z_net = z_net if z_net is not None else Decimal(0)
+            if z_vat is None:
+                z_vat = d2(z_net * pct / 100) if pct is not None else Decimal("0.00")
+            if un is None:
+                un = price(z_net / qty) if qty else z_net
+            z_rows.append({
+                "position": int(_t(w, "NrWierszaZam") or idx),
+                "name": _t(w, "P_7Z") or "",
+                "unit": _t(w, "P_8AZ") or "szt.",
+                "qty": f"{qty.normalize():f}",
+                "unit_net": price_str(un),
+                "net": str(d2(z_net)),
+                "vat_rate": rate,
+                "vat": str(d2(z_vat)),
+                "gross": str(d2(z_net) + d2(z_vat)),
+            })
+        if z_rows:
+            o_net = sum((Decimal(r["net"]) for r in z_rows), Decimal(0))
+            o_vat = sum((Decimal(r["vat"]) for r in z_rows), Decimal(0))
+            order = {"lines": z_rows,
+                     "totals": {"net": str(d2(o_net)), "vat": str(d2(o_vat)), "gross": str(d2(o_net + o_vat))}}
     notes = []
     line_gross = sum((Decimal(p["gross"]) for p in rows if not p["before"]), Decimal(0))
     if rows and fa.find("RodzajFaktury") is not None and _t(fa, "RodzajFaktury") == "VAT" \
@@ -162,12 +212,14 @@ def parse(xml: bytes) -> dict:
             "totals": {"net": str(d2(net)), "vat": str(d2(vat)), "gross": str(d2(gross)), "rates": rates,
                        **({"vat_pln": str(d2(sum(vat_pln, Decimal(0))))} if vat_pln else {})},
             "payment": {"due_date": terms[0] if terms and not paid else None,
-                        "method": FORMS.get(_t(pl, "FormaPlatnosci") or "", "") if pl is not None else "",
-                        "paid": paid, "paid_date": _t(pl, "DataZaplaty") if paid else None, "note": ""},
+                        "method": method,
+                        "paid": paid, "paid_date": _t(pl, "DataZaplaty") if paid else None, "note": "",
+                        **({"partial": partial} if partial else {})},
             "bank": {"name": _t(rb, "NazwaBanku") or "", "address": "", "account": _t(rb, "NrRB") or ""},
             "extra_info": [x.find("Wartosc").text for x in fa.findall("DodatkowyOpis")
                            if x.find("Wartosc") is not None],
             "issued_by": "", "notes": notes,
+            **({"order": order} if order else {}),
             **({"correction": cor} if cor else {}),
             **({"advance_refs": advances} if advances else {}),
         },

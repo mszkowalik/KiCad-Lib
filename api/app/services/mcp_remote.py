@@ -71,7 +71,13 @@ REQUEST_TTL = 900
 # A token is only ever delivered to the Claude apps or to a client on the
 # user's own computer.
 CLAUDE_REDIRECTS = ("https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback")
-DISK_TOOLS = frozenset({"upload_model3d", "attach_invoice_file"})
+DISK_TOOLS = frozenset({
+    "upload_model3d",
+    "attach_invoice_file",
+    "upload_customs_xml",
+    "validate_invoice_file",
+    "download_platform_file",
+})
 
 GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
@@ -479,12 +485,63 @@ REMOTE_ATTACH_INVOICE_FILE = types.Tool(
     description=(
         "File the original of a supplier invoice (PDF, KSeF XML or a scan) with its supplier document, so the "
         "money and its evidence sit together. Use it after create_supplier_invoice or import_ksef_invoice. "
+        "By default an existing primary attachment is kept; pass make_primary=true to replace attachment_id. "
         "This remote tool does not read the file: it returns a one-use `curl` command that uploads it from "
         "your computer. " + _SHELL_NOTE),
     inputSchema={
         "type": "object",
-        "properties": {"document_id": {"type": "integer", "description": "The supplier document's id."}},
+        "properties": {
+            "document_id": {"type": "integer", "description": "The supplier document's id."},
+            "make_primary": {"type": "boolean",
+                             "description": "Set true to overwrite the primary attachment_id. Default false."},
+        },
         "required": ["document_id"],
+        "additionalProperties": False,
+    },
+)
+
+REMOTE_UPLOAD_CUSTOMS_XML = types.Tool(
+    name="upload_customs_xml",
+    description=(
+        "Upload a certified customs declaration XML (ZC299, ZC299H7 or ZC429) to POST /api/customs-documents. "
+        "This remote tool returns a one-use `curl` command that uploads the file from your computer. " + _SHELL_NOTE),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "received_date": {"type": "string",
+                              "description": "Optional YYYY-MM-DD date the declaration reached the importer."},
+        },
+        "additionalProperties": False,
+    },
+)
+
+REMOTE_VALIDATE_INVOICE_FILE = types.Tool(
+    name="validate_invoice_file",
+    description=(
+        "Validate a PDF or KSeF FA(3) XML invoice via POST /api/invoices/validate. "
+        "This remote tool returns a one-use `curl` command that uploads the file from your computer. " + _SHELL_NOTE),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "check_whitelist": {"type": "boolean", "description": "Check MF White List. Default true."},
+            "on_date": {"type": "string", "description": "Optional YYYY-MM-DD lookup date."},
+        },
+        "additionalProperties": False,
+    },
+)
+
+REMOTE_DOWNLOAD_PLATFORM_FILE = types.Tool(
+    name="download_platform_file",
+    description=(
+        "Download a binary file from Henry (PDF/XML) to your computer. "
+        "This remote tool returns a one-use `curl` command that saves the file locally. " + _SHELL_NOTE),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "API path under /api/, e.g. '/api/ksef/inbox/12/pdf'."},
+            "save_to": {"type": "string", "description": "Local destination path (used in the curl -o flag)."},
+        },
+        "required": ["path"],
         "additionalProperties": False,
     },
 )
@@ -534,15 +591,59 @@ async def _remote_attach_invoice_file(user_id: int, args: dict) -> str:
         return "document_id is required."
     path = f"/api/run-documents/{doc}/attachment"
     ticket = await _db(_ticket(user_id, "POST", path))
+    url = _base() + path
+    if "make_primary" in args and args["make_primary"] is not None:
+        url += "?" + urllib.parse.urlencode({"make_primary": "true" if bool(args["make_primary"]) else "false"})
     return json.dumps({
-        "command": _curl(ticket, _base() + path),
+        "command": _curl(ticket, url),
         "accepts": list(stdio.ATTACH_SUFFIXES),
         "note": _SHELL_NOTE,
     }, indent=1)
 
 
-REMOTE_DISK_TOOLS = {REMOTE_UPLOAD_MODEL3D.name: (REMOTE_UPLOAD_MODEL3D, _remote_upload_model3d),
-                     REMOTE_ATTACH_INVOICE_FILE.name: (REMOTE_ATTACH_INVOICE_FILE, _remote_attach_invoice_file)}
+async def _remote_upload_customs_xml(user_id: int, args: dict) -> str:
+    path = "/api/customs-documents"
+    ticket = await _db(_ticket(user_id, "POST", path))
+    received = str(args.get("received_date") or "").strip()
+    extra = f" -F 'received_date={received}'" if received and "'" not in received else ""
+    cmd = (f"curl -sS -H 'Authorization: Bearer {ticket}' -H 'X-Kicad-Client: mcp'{extra} "
+           f"-F 'file=@<PATH TO THE XML>' '{_base() + path}'")
+    return json.dumps({"command": cmd, "accepts": [".xml"], "note": _SHELL_NOTE}, indent=1)
+
+
+async def _remote_validate_invoice_file(user_id: int, args: dict) -> str:
+    path = "/api/invoices/validate"
+    ticket = await _db(_ticket(user_id, "POST", path))
+    wl = "true" if args.get("check_whitelist", True) else "false"
+    on_date = str(args.get("on_date") or "").strip()
+    extra = f" -F 'check_whitelist={wl}'"
+    if on_date and "'" not in on_date:
+        extra += f" -F 'on_date={on_date}'"
+    cmd = (f"curl -sS -H 'Authorization: Bearer {ticket}' -H 'X-Kicad-Client: mcp'{extra} "
+           f"-F 'file=@<PATH TO THE PDF OR XML>' '{_base() + path}'")
+    return json.dumps({"command": cmd, "accepts": [".pdf", ".xml"], "note": _SHELL_NOTE}, indent=1)
+
+
+async def _remote_download_platform_file(user_id: int, args: dict) -> str:
+    path = "/" + str(args.get("path") or "").strip().lstrip("/")
+    if not path.startswith("/api/") or ".." in path.split("/") or "://" in path or "'" in path:
+        return f"{path!r}: only a path under /api/ is allowed."
+    save_to = str(args.get("save_to") or "<OUTPUT PATH>").strip()
+    if "'" in save_to:
+        return "save_to must not contain a single quote."
+    ticket = await _db(_ticket(user_id, "GET", path))
+    cmd = (f"curl -fsSL -H 'Authorization: Bearer {ticket}' -H 'X-Kicad-Client: mcp' "
+           f"-o '{save_to}' '{_base() + path}'")
+    return json.dumps({"command": cmd, "note": _SHELL_NOTE}, indent=1)
+
+
+REMOTE_DISK_TOOLS = {
+    REMOTE_UPLOAD_MODEL3D.name: (REMOTE_UPLOAD_MODEL3D, _remote_upload_model3d),
+    REMOTE_ATTACH_INVOICE_FILE.name: (REMOTE_ATTACH_INVOICE_FILE, _remote_attach_invoice_file),
+    REMOTE_UPLOAD_CUSTOMS_XML.name: (REMOTE_UPLOAD_CUSTOMS_XML, _remote_upload_customs_xml),
+    REMOTE_VALIDATE_INVOICE_FILE.name: (REMOTE_VALIDATE_INVOICE_FILE, _remote_validate_invoice_file),
+    REMOTE_DOWNLOAD_PLATFORM_FILE.name: (REMOTE_DOWNLOAD_PLATFORM_FILE, _remote_download_platform_file),
+}
 assert set(REMOTE_DISK_TOOLS) == DISK_TOOLS
 
 

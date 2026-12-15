@@ -8,7 +8,7 @@ the money path, so "something changed" is not good enough.
 from decimal import Decimal
 from types import SimpleNamespace
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
@@ -16,8 +16,8 @@ from sqlalchemy.orm import Session
 from .. import models as M
 from ..db import get_db
 from ..models import utcnow
-from ..services import (cost_steps, customs, doc_kinds, document_files, journal, nbp, overhead, run_actuals,
-                        substitutions, supplier_parts)
+from ..services import (cost_steps, customs, doc_kinds, document_files, invoice_validation, journal, nbp, overhead,
+                        run_actuals, substitutions, supplier_parts)
 from ..services import companies as company_svc
 from ..services.invoicing.amounts import d2
 from ..services.material_ledger import core as ledger
@@ -1750,18 +1750,87 @@ MAX_DOC_ATTACHMENT_MB = 25
 
 @router.post("/run-documents/{doc_id}/attachment")
 async def upload_doc_attachment(doc_id: int, file: UploadFile = File(...),
+                                make_primary: bool | None = Query(default=None),
                                 db: Session = Depends(get_db)):
     """File the supplier's original PDF/scan with the document it evidences
-    (`services/document_files.py` stores it)."""
+    (`services/document_files.py` stores it). When the document already has a
+    primary attachment, `make_primary=true` is required to replace `attachment_id`;
+    by default supporting files (AWB, proforma, commercial invoice) are added
+    without overwriting the main invoice PDF or ZC429."""
     doc = _doc(db, doc_id)
     data = await file.read()
     if len(data) > MAX_DOC_ATTACHMENT_MB * 1024 * 1024:
         raise HTTPException(413, f"attachment larger than {MAX_DOC_ATTACHMENT_MB} MB")
-    a = document_files.add(db, doc, file.filename or "document", file.content_type, data)
+    a = document_files.add(db, doc, file.filename or "document", file.content_type, data, make_primary=make_primary)
     audit(db, "run.document.attachment.add", "run_attachment", a.id,
-          {"document_id": doc.id, "filename": a.filename, "size_bytes": len(data)})
+          {"document_id": doc.id, "filename": a.filename, "size_bytes": len(data),
+           "is_primary": doc.attachment_id == a.id})
     db.commit()
-    return {"id": a.id, "document_id": doc.id, "filename": a.filename, "size_bytes": a.size_bytes}
+    return {"id": a.id, "document_id": doc.id, "filename": a.filename, "size_bytes": a.size_bytes,
+            "is_primary": doc.attachment_id == a.id, "primary_attachment_id": doc.attachment_id}
+
+
+class InvoiceValidateDataIn(BaseModel):
+    seller_nip: str = ""
+    seller_name: str = ""
+    buyer_nip: str = ""
+    buyer_name: str = ""
+    bank_accounts: list[str] = []
+    text: str = ""
+    filename: str = ""
+    check_whitelist: bool = True
+    on_date: str = ""
+
+
+@router.post("/invoices/validate")
+async def validate_invoice_upload(
+    file: UploadFile = File(...),
+    check_whitelist: bool = Form(True),
+    on_date: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    """Validate an uploaded PDF or KSeF FA(3) XML invoice: NIP checksums,
+    7Sigma/9Sigma mix-up detection (NIP vs name / sp. z o.o.), MF VAT White List
+    status + bank account verification, and FA(3) arithmetic."""
+    data = await file.read()
+    if len(data) > MAX_DOC_ATTACHMENT_MB * 1024 * 1024:
+        raise HTTPException(413, f"file larger than {MAX_DOC_ATTACHMENT_MB} MB")
+    fname = (file.filename or "").strip()
+    is_xml = fname.lower().endswith(".xml") or (
+        not fname.lower().endswith(".pdf") and data.lstrip()[:5] in (b"<?xml", b"<Fakt")
+    )
+    try:
+        if is_xml:
+            return invoice_validation.validate_xml(
+                data, db=db, check_whitelist=check_whitelist, on_date=on_date or None,
+            )
+        return invoice_validation.validate_pdf(
+            data, filename=fname, db=db, check_whitelist=check_whitelist, on_date=on_date or None,
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@router.post("/invoices/validate-data", openapi_extra={"x-agent-tool": "validate_invoice_data"})
+def validate_invoice_data(body: InvoiceValidateDataIn, db: Session = Depends(get_db)):
+    """Validate structured invoice fields or extracted text: NIP checksums,
+    7Sigma/9Sigma mix-up detection (NIP vs name / sp. z o.o.), and MF VAT White
+    List status + bank account match (cached per day)."""
+    try:
+        return invoice_validation.validate_data(
+            seller_nip=body.seller_nip,
+            seller_name=body.seller_name,
+            buyer_nip=body.buyer_nip,
+            buyer_name=body.buyer_name,
+            bank_accounts=body.bank_accounts,
+            text=body.text,
+            filename=body.filename,
+            db=db,
+            check_whitelist=body.check_whitelist,
+            on_date=body.on_date or None,
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
 
 
 @router.post("/customs-documents")

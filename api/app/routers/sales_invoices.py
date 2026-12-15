@@ -192,14 +192,22 @@ async def issue_invoice(invoice_id: int, ksef_number: str, received_at: str = ""
 
 
 class PaidIn(BaseModel):
-    paid_date: str
+    paid_date: str = ""
+    paid: bool = True
+    force: bool = False
 
 
 @router.post("/sales-invoices/{invoice_id}/paid")
 def mark_paid(invoice_id: int, body: PaidIn, db: Session = Depends(get_db)):
+    """Record or (with `force=true`) correct the payment date/status on an
+    invoice, including issued or settled advance invoices, without altering the
+    legal invoice document."""
     inv = _inv(db, invoice_id)
-    svc.mark_paid(db, inv, body.paid_date)
-    audit(db, "sales_invoice.paid", "sales_invoice", inv.id, {"number": inv.number, "paid_date": body.paid_date})
+    prev_date = inv.paid_date
+    svc.mark_paid(db, inv, body.paid_date, paid=body.paid, force=body.force)
+    audit(db, "sales_invoice.paid", "sales_invoice", inv.id,
+          {"number": inv.number, "paid": inv.paid, "paid_date": inv.paid_date,
+           **({"previous_paid_date": prev_date, "force": True} if body.force else {})})
     db.commit()
     return svc.invoice_json(db, inv)
 
@@ -243,7 +251,32 @@ def invoice_xml(invoice_id: int, db: Session = Depends(get_db)):
 @router.get("/sales-invoices/{invoice_id}/pdf")
 def invoice_pdf_file(invoice_id: int, inline: bool = True, db: Session = Depends(get_db)):
     inv = _inv(db, invoice_id)
-    data = invoice_pdf.render(inv)
+    # If this sales invoice came from KSeF/Taxxo and lacks rendered positions
+    # or its KSeF hash, pull the stored FA(3) XML so the PDF and KOD I QR code
+    # render cleanly.
+    b = inv.body or {}
+    has_rows = bool(b.get("lines") or (b.get("order") or {}).get("lines") or (b.get("correction") or {}).get("before_lines"))
+    xml_bytes = None
+    if (not has_rows or (inv.ksef_number and not inv.ksef_hash)):
+        xml_key = inv.official_xml_key
+        if not xml_key and inv.ksef_number:
+            krow = db.query(M.KsefInvoice).filter(
+                M.KsefInvoice.sales_invoice_id == inv.id, M.KsefInvoice.xml_key != "",
+            ).first() or db.query(M.KsefInvoice).filter(
+                M.KsefInvoice.ksef_number == inv.ksef_number, M.KsefInvoice.xml_key != "",
+            ).first()
+            xml_key = krow.xml_key if krow is not None else ""
+        xml_bytes = storage.get_bytes(xml_key) if xml_key else None
+    if xml_bytes and not has_rows:
+        data = invoice_pdf.render_fa3_xml(
+            xml_bytes,
+            ksef_number=inv.ksef_number or "",
+            ksef_hash=inv.ksef_hash or "",
+        )
+    else:
+        if xml_bytes and inv.ksef_number and not inv.ksef_hash:
+            inv.ksef_hash = invoice_pdf.xml_sha256_b64url(xml_bytes)
+        data = invoice_pdf.render(inv)
     disp = "inline" if inline else "attachment"
     return Response(data, media_type="application/pdf",
                     headers={"Content-Disposition": content_disposition(disp, f"{_file(inv)}.pdf")})

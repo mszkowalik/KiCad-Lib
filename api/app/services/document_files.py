@@ -16,7 +16,23 @@ from .. import models as M
 from . import storage
 
 
-def add(db: Session, doc: M.RunCostDocument, filename: str, content_type: str, data: bytes) -> M.RunAttachment:
+def add(
+    db: Session,
+    doc: M.RunCostDocument,
+    filename: str,
+    content_type: str,
+    data: bytes,
+    *,
+    make_primary: bool | None = None,
+) -> M.RunAttachment:
+    """Store an attachment on `doc`.
+
+    When `make_primary` is True, `doc.attachment_id` always moves to this file.
+    When False or None (default), an existing primary attachment is kept so
+    supporting files (AWB, proforma, commercial invoice) do not overwrite the
+    main invoice PDF or ZC429; if `doc.attachment_id` is None, this file becomes
+    primary automatically.
+    """
     name = (filename or "document").replace("/", "_")
     content_type = content_type or "application/octet-stream"
     key = f"documents/{doc.id}/{uuid.uuid4().hex[:12]}-{name}"
@@ -25,5 +41,6 @@ def add(db: Session, doc: M.RunCostDocument, filename: str, content_type: str, d
                         size_bytes=len(data), minio_key=key)
     db.add(a)
     db.flush()
-    doc.attachment_id = a.id
+    if make_primary is True or doc.attachment_id is None:
+        doc.attachment_id = a.id
     return a

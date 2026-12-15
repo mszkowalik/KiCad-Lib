@@ -522,6 +522,8 @@ NOT_COMPANY_LISTS: set[str] = {
     # a plan node's references and the keys of computed proposals (decision
     # 0107): `services/plans.check_refs` refuses a reference outside the plan
     "after", "keys",
+    # bank account numbers checked against the MF VAT White List (/api/invoices/validate-data)
+    "bank_accounts",
 }
 
 

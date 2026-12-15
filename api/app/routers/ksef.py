@@ -14,10 +14,11 @@ from sqlalchemy.orm import Session
 from .. import models as M
 from ..db import get_db
 from ..services import companies as company_svc
-from ..services import storage
+from ..services import invoice_validation, storage
+from ..services.invoicing import pdf as invoice_pdf
 from ..services.ksef import sync as svc
 from .users import require_admin
-from .util import acting_name, audit
+from .util import acting_name, audit, content_disposition
 
 router = APIRouter(prefix="/api/ksef", tags=["ksef"])
 
@@ -112,6 +113,44 @@ def inbox_xml(ksef_id: int, db: Session = Depends(get_db)):
         raise HTTPException(404, "the XML is not downloaded yet")
     return Response(data, media_type="application/xml",
                     headers={"Content-Disposition": f'attachment; filename="KSeF-{r.ksef_number}.xml"'})
+
+
+@router.get("/inbox/{ksef_id}/pdf")
+def inbox_pdf(ksef_id: int, inline: bool = True, db: Session = Depends(get_db)):
+    """Render an A4 PDF visualization of a KSeF FA(3) XML invoice with its KOD I
+    verification QR code (`https://qr.ksef.mf.gov.pl/invoice/...`)."""
+    r = _row(db, ksef_id)
+    data = storage.get_bytes(r.xml_key) if r.xml_key else None
+    if not data:
+        raise HTTPException(404, "the XML is not downloaded yet")
+    try:
+        pdf_bytes = invoice_pdf.render_fa3_xml(
+            data, ksef_number=r.ksef_number or "", ksef_hash=r.xml_hash or "",
+        )
+    except ValueError as e:
+        raise HTTPException(422, f"cannot render FA(3) XML: {e}") from e
+    disp = "inline" if inline else "attachment"
+    return Response(pdf_bytes, media_type="application/pdf",
+                    headers={"Content-Disposition": content_disposition(disp, f"KSeF-{r.ksef_number}.pdf")})
+
+
+@router.get("/inbox/{ksef_id}/validate", openapi_extra={"x-agent-tool": "validate_ksef_invoice"})
+def validate_inbox_invoice(ksef_id: int, check_whitelist: bool = True, on_date: str = "",
+                           db: Session = Depends(get_db)):
+    """Validate a KSeF FA(3) inbox invoice: seller & buyer NIP checksums,
+    7Sigma/9Sigma mix-up detection (NIP vs company name / sp. z o.o.), FA(3)
+    line and P_15 arithmetic, and MF VAT White List status + bank account match."""
+    r = _row(db, ksef_id)
+    data = storage.get_bytes(r.xml_key) if r.xml_key else None
+    if not data:
+        raise HTTPException(404, "the XML is not downloaded yet")
+    try:
+        res = invoice_validation.validate_xml(
+            data, db=db, check_whitelist=check_whitelist, on_date=on_date or None,
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    return {"ksef_id": r.id, "ksef_number": r.ksef_number, **res}
 
 
 @router.post("/inbox/{ksef_id}/import")

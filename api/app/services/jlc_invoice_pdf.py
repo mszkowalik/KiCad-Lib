@@ -399,7 +399,7 @@ def attach(db: Session, doc: M.RunCostDocument, *, force: bool = False, actor: s
     if not force and estimate and pdfs:
         return {"document_id": doc.id, "status": "skipped", "proforma": True, "warnings": warnings,
                 "reason": "a proforma is attached and JLCPCB still issues a proforma"}
-    a = document_files.add(db, doc, filename(doc, estimate), "application/pdf", render(data))
+    a = document_files.add(db, doc, filename(doc, estimate), "application/pdf", render(data), make_primary=True)
     audit(db, "jlc.parts.invoice_pdf", "run_attachment", a.id,
           {"document_id": doc.id, "pob": doc.external_id, "filename": a.filename, "size_bytes": a.size_bytes,
            "proforma": estimate, "warnings": warnings}, actor=actor)

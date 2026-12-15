@@ -91,7 +91,12 @@ are Admin → Companies (tokens, "Sync now") and Finance → KSeF (the inbox).
 `services/agent_tools.py` has the invoice group: `list_supplier_invoices`,
 `get_supplier_invoice`, `create_supplier_invoice`, `assign_invoice_line`,
 `list_ksef_inbox`, `import_ksef_invoice`, `list_sales_invoices`,
-`create_sales_invoice_draft`. The writes call the route functions
-(`_route`), so every website guard applies, and every tool limits itself to the
-token user's companies (`_caller_companies`). The MCP server's local
-`attach_invoice_file` files an original from the user's disk.
+`create_sales_invoice_draft`. Tagged route tools (`x-agent-tool`):
+`validate_ksef_invoice` (`GET /api/ksef/inbox/{ksef_id}/validate`) and
+`validate_invoice_data` (`POST /api/invoices/validate-data`). The writes call
+the route functions (`_route`), so every website guard applies, and every tool
+limits itself to the token user's companies (`_caller_companies`). The MCP
+server's local disk tools (`attach_invoice_file` with optional `make_primary`,
+`upload_customs_xml`, `validate_invoice_file`, `download_platform_file`) handle
+PDF/XML transfers between the user's computer and Henry (including
+`GET /api/ksef/inbox/{ksef_id}/pdf` with KOD I QR code).

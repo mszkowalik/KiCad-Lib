@@ -13,9 +13,12 @@ layout is tables, not flex boxes, and nothing outside the api image is needed.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import html
 import io
 from decimal import Decimal
+from types import SimpleNamespace
 
 from .amounts import d2, date_pl, in_words, money_pl, price_pl
 
@@ -133,9 +136,12 @@ def build_html(inv, preview: bool) -> tuple[str, dict[str, bytes]]:
     b = inv.body or {}
     seller, buyer = b.get("seller") or {}, b.get("buyer") or {}
     pay, bank, totals = b.get("payment") or {}, b.get("bank") or {}, b.get("totals") or {}
+    currency = (getattr(inv, "currency", None) or "PLN").upper()
+    cur_suffix = " zł" if currency == "PLN" else f" {currency}"
     images: dict[str, bytes] = {}
     title = b.get("title") or {"proforma": "FAKTURA PROFORMA", "correction": "FAKTURA KORYGUJĄCA",
-                               "advance": "FAKTURA ZALICZKOWA"}.get(inv.kind, "FAKTURA VAT")
+                               "advance": "FAKTURA ZALICZKOWA", "settlement": "FAKTURA ROZLICZENIOWA"}.get(
+        inv.kind, "FAKTURA VAT")
     banner = ("<p class='wzor'>PODGLĄD – fakturą jest plik XML po przyjęciu przez KSeF.</p>"
               if preview else "")
     head = (
@@ -191,8 +197,13 @@ def build_html(inv, preview: bool) -> tuple[str, dict[str, bytes]]:
             parts.append(f"Przyczyna korekty: {_e(cor['reason'])}")
         extras += "<p class='sekcja'>" + "<br/>".join(parts) + "</p>"
     for a in b.get("advances") or []:
-        extras += (f"<p class='sekcja'>Wpłacona zaliczka {_e(a.get('number'))}: netto {money_pl(a.get('net'))}, "
-                   f"VAT {money_pl(a.get('vat'))}, brutto {money_pl(a.get('gross'))}</p>")
+        extras += (f"<p class='sekcja'>Wpłacona zaliczka {_e(a.get('number'))}: netto {money_pl(a.get('net'), cur_suffix)}, "
+                   f"VAT {money_pl(a.get('vat'), cur_suffix)}, brutto {money_pl(a.get('gross'), cur_suffix)}</p>")
+    for a in b.get("advance_refs") or []:
+        ref = a.get("number") or a.get("ksef")
+        if ref:
+            extras += (f"<p class='sekcja'>Rozliczana faktura zaliczkowa: <b>{_e(ref)}</b>"
+                       + (f" (KSeF {_e(a['ksef'])})" if a.get("ksef") and a.get("number") else "") + "</p>")
     rows = []
     if pay.get("paid"):
         rows.append(("Status", "<span class='zaplacono'>ZAPŁACONO</span>"
@@ -201,7 +212,7 @@ def build_html(inv, preview: bool) -> tuple[str, dict[str, bytes]]:
     elif pay.get("due_date"):
         rows.append(("Termin płatności", f"<b>{_e(date_pl(pay['due_date']))}</b>"))
     for z in pay.get("partial") or []:
-        rows.append(("Zapłata częściowa", money_pl(z.get("amount"))
+        rows.append(("Zapłata częściowa", money_pl(z.get("amount"), cur_suffix)
                      + (f" – {_e(date_pl(z['date']))}" if z.get("date") else "")))
     if pay.get("method"):
         rows.append(("Forma płatności", _e(pay["method"])))
@@ -215,18 +226,21 @@ def build_html(inv, preview: bool) -> tuple[str, dict[str, bytes]]:
     sums = ""
     if totals and inv.kind != "correction":
         rates = totals.get("rates") or {}
-        sums += f"<tr><td>Wartość netto</td><td class='r'>{money_pl(totals.get('net'))}</td></tr>"
+        sums += f"<tr><td>Wartość netto</td><td class='r'>{money_pl(totals.get('net'), cur_suffix)}</td></tr>"
         if len(rates) > 1:
             for r, v in rates.items():
-                sums += (f"<tr><td class='szary'>w tym {_e(_rate_text(r))}: netto {money_pl(v.get('net'))}</td>"
-                         f"<td class='r szary'>VAT {money_pl(v.get('vat'))}</td></tr>")
+                sums += (f"<tr><td class='szary'>w tym {_e(_rate_text(r))}: netto {money_pl(v.get('net'), cur_suffix)}</td>"
+                         f"<td class='r szary'>VAT {money_pl(v.get('vat'), cur_suffix)}</td></tr>")
         one = f" {_rate_text(next(iter(rates)))}" if len(rates) == 1 else ""
-        sums += f"<tr><td>VAT{_e(one)}</td><td class='r'>{money_pl(totals.get('vat'))}</td></tr>"
-        sums += f"<tr><td><b>Wartość brutto</b></td><td class='r'><b>{money_pl(totals.get('gross'))}</b></td></tr>"
+        sums += f"<tr><td>VAT{_e(one)}</td><td class='r'>{money_pl(totals.get('vat'), cur_suffix)}</td></tr>"
+        if totals.get("vat_pln") is not None and currency != "PLN":
+            sums += f"<tr><td class='szary'>w tym VAT w PLN</td><td class='r szary'>{money_pl(totals.get('vat_pln'))}</td></tr>"
+        sums += f"<tr><td><b>Wartość brutto</b></td><td class='r'><b>{money_pl(totals.get('gross'), cur_suffix)}</b></td></tr>"
     due = inv.amount_due if inv.amount_due is not None else d2(totals.get("gross") or 0)
+    words_html = (f"<p class='szary prawo'>Słownie: {_e(in_words(due))}</p>" if currency == "PLN" else "")
     sums = (f"<table style='width:100%'>{sums}</table>"
-            f"<p class='dozaplaty'>Do zapłaty: {money_pl(due)}</p>"
-            f"<p class='szary prawo'>Słownie: {_e(in_words(due))}</p>")
+            f"<p class='dozaplaty'>Do zapłaty: {money_pl(due, cur_suffix)}</p>"
+            f"{words_html}")
     bottom = ("<table style='width:100%'><tr>"
               f"<td style='width:55%'>{payment}</td><td style='width:45%'>{sums}</td></tr></table>")
     qr = ""
@@ -272,3 +286,54 @@ def render(inv, preview: bool | None = None) -> bytes:
         writer.end_page()
     writer.close()
     return out.getvalue()
+
+
+def xml_sha256_b64url(xml_bytes: bytes) -> str:
+    """SHA-256 of the FA(3) XML in base64url without padding (KSeF KOD I)."""
+    return base64.urlsafe_b64encode(hashlib.sha256(xml_bytes).digest()).decode().rstrip("=")
+
+
+def render_fa3_xml(
+    xml_bytes: bytes,
+    *,
+    ksef_number: str = "",
+    ksef_hash: str = "",
+    extra_notes: list[str] | None = None,
+) -> bytes:
+    """Render a KSeF FA(3) XML invoice directly to an A4 PDF with KOD I QR code."""
+    from ..ksef import parse as ksef_parse
+
+    parsed = ksef_parse.parse(xml_bytes)
+    body = dict(parsed["body"])
+    pay = body.get("payment") or {}
+    totals = body.get("totals") or {}
+    gross = d2(totals.get("gross") or 0)
+    partial_sum = sum((d2(z.get("amount") or 0) for z in (pay.get("partial") or [])), Decimal(0))
+    amount_due = d2(0) if pay.get("paid") else d2(gross - partial_sum)
+
+    extra = list(body.get("extra_info") or [])
+    if ksef_number:
+        disclaimer = "Wizualizacja faktury z KSeF. Fakturą jest plik XML w KSeF."
+        if disclaimer not in extra:
+            extra.append(disclaimer)
+    for note in (extra_notes or []):
+        if note and note not in extra:
+            extra.append(note)
+    body["extra_info"] = extra
+    if not body.get("issued_by"):
+        body["issued_by"] = (body.get("seller") or {}).get("name") or ""
+
+    digest = ksef_hash or (xml_sha256_b64url(xml_bytes) if ksef_number else "")
+    stub = SimpleNamespace(
+        kind=parsed["kind"],
+        status="issued",
+        number=parsed["number"],
+        issue_date=parsed["issue_date"],
+        sale_date=parsed["sale_date"],
+        currency=parsed["currency"],
+        ksef_number=ksef_number,
+        ksef_hash=digest,
+        amount_due=amount_due,
+        body=body,
+    )
+    return render(stub, preview=False)
