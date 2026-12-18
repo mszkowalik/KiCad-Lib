@@ -218,11 +218,22 @@ layout.
 
 ## When it will not print
 
-The bench page shows the reason under the Printer pill. The one this printer
-raises covers three causes at once:
+The bench page shows the reason under the Printer pill. CUPS latches the last
+`printer-state-reasons` alert on an idle DYMO queue until another job runs (the
+driver emits `STATE: none` on the next print), so **Automatic mode pauses** on
+any fault while the **manual Print / Print again buttons stay enabled** so the
+operator can retry and clear the alert once the printer is fixed.
+
+The watcher (`watch_printers`) skips `lpinfo -l -v` USB device discovery while
+printing or once all discovered printers have ready queues, polling only
+`lpstat`/`lpoptions` so `cups-deviced` does not open the USB printer under an
+active job.
 
 | Reason | What it means |
 |---|---|
 | `com.dymo.slot-status-error` | no roll, the lid is open, or the labels are not DYMO Authentic |
+| `com.dymo.busy-error` | the printer did not answer status reads over USB within 30 s — retry, or power-cycle the printer if it persists |
+| `com.dymo.out-of-paper-error` / `paper-size-undefine-error` | the roll has run out or is not detected |
+| `com.dymo.paper-size-error` / `counterfeit-error` / `head-overheat-error` / `read-error` / `general-error` | other DYMO 550 PPD faults — shown with human advice in both the agent and the bench pill |
 | `cups-waiting-for-job-completed` | **not a fault.** The backend has sent everything and is waiting for the printer to finish |
 | nothing on the queue at all | the agent is not running, or Chrome blocked the loopback — see [laser-marking.md](laser-marking.md) |

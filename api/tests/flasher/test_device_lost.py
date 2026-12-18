@@ -91,3 +91,31 @@ def test_opening_the_console_again_clears_the_lost_device():
         recv.cancel()
 
     asyncio.run(go())
+
+
+def test_a_non_serial_step_failure_after_device_lost_keeps_its_own_error():
+    async def go():
+        eng, ws = _engine()
+        eng.device_lost = "read failed: [Errno 6] Device not configured"
+        eng.lost_event.set()
+        eng.vars["mac"] = "588C812E4C6C"
+        recv = asyncio.create_task(eng._recv_loop())
+        step = asyncio.create_task(eng._exec({"op": "print_label", "value": "{mac}"}))
+        await asyncio.sleep(0.05)
+        action = next(m for m in ws.sent if m.get("t") == "action")
+        await ws.inbox.put({
+            "t": "result",
+            "id": action["id"],
+            "ok": False,
+            "error": "the printer reported com.dymo.busy-error — check it",
+        })
+        with pytest.raises(E.StepFailed) as exc:
+            await step
+        assert "disconnected" not in str(exc.value)
+        assert "com.dymo.busy-error" in str(exc.value)
+        assert not eng._failure_from_lost_device({"op": "print_label"}, str(exc.value))
+        assert not eng._failure_from_lost_device({"op": "mark_laser"}, "laser failed")
+        assert eng._failure_from_lost_device({"op": "command"}, 'no response to "Status"')
+        recv.cancel()
+
+    asyncio.run(go())

@@ -355,3 +355,63 @@ def test_the_registry_is_read_again_only_when_the_nodes_change(monkeypatch):
     assert len(reads) == 1
     A.usb_serial_numbers(nodes + ["/dev/cu.usbmodem1101"])
     assert len(reads) == 2
+
+
+def test_printer_advice_covers_dymo_reasons_and_multiple_reasons():
+    assert "USB" in A.printer_advice("com.dymo.busy-error")
+    assert "run out" in A.printer_advice("com.dymo.out-of-paper-error")
+    assert "overheated" in A.printer_advice("com.dymo.head-overheat-error")
+    multi = A.printer_advice("com.dymo.busy-error,media-jam")
+    assert "USB" in multi and "jammed" in multi
+    assert A.printer_advice("unknown-reason") == "check it"
+
+
+def test_printer_snapshot_skips_full_usb_scan_when_cached(monkeypatch, tmp_path):
+    a = _agent(tmp_path)
+    plans, lists = [], []
+
+    def fake_plan():
+        plans.append(1)
+        return [{"uri": "usb://DYMO/LabelWriter%20550", "state": "ready"}]
+
+    def fake_list():
+        lists.append(1)
+        return [{"queue": "DYMO_LabelWriter_550", "ok": True, "reasons": ""}]
+
+    monkeypatch.setattr(A, "printer_plan", fake_plan)
+    monkeypatch.setattr(A, "list_printers", fake_list)
+    A.printer_snapshot(a, full=True)
+    A.printer_snapshot(a, full=False)
+    A.printer_snapshot(a, full=False)
+    assert len(plans) == 1
+    assert len(lists) == 3
+
+
+def test_completed_failed_print_is_not_cancelled_and_wakes_printer_watcher(monkeypatch, tmp_path):
+    a = _agent(tmp_path)
+    a.printers_wake.clear()
+    cancelled = []
+
+    def fake_lp(args, timeout=15):
+        if args[0] == "lp":
+            return "request id is DYMO_LabelWriter_550-357 (1 file(s))\n"
+        if args[:2] == ["lpstat", "-W"]:
+            return "DYMO_LabelWriter_550-357 user 3072 Fri Dec 18 20:13:31 2026\n"
+        if args[0] == "cancel":
+            cancelled.append(args[1])
+        return ""
+
+    monkeypatch.setattr(A, "_lp", fake_lp)
+    monkeypatch.setattr(A, "POLL_SECONDS", 0.01)
+    monkeypatch.setattr(A, "printer_state", lambda q: {
+        "queue": q, "reasons": "com.dymo.busy-error", "raw": "com.dymo.busy-error",
+        "message": "Ready to print.", "sent": False, "ok": False,
+    })
+    job = A.Job(1)
+    a.printing = True
+    a._print(job, b"%PDF-1.4\n", "588C812E4C6C", "DYMO_LabelWriter_550", "w162h90", 1, 5.0)
+    assert job.done and job.result["status"] == "fail"
+    assert "com.dymo.busy-error" in job.result["error"]
+    assert not cancelled
+    assert a.printers_wake.is_set()
+    assert not a.printing

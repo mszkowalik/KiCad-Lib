@@ -316,11 +316,31 @@ PT = 72.0
 PRINTER_ADVICE = {
     "com.dymo.slot-status-error": "there is no roll in it, the lid is open, or the "
                                   "labels are not DYMO Authentic",
+    "com.dymo.busy-error": "the printer did not answer over USB — power-cycle it if "
+                           "a retry does not clear it",
+    "com.dymo.out-of-paper-error": "the roll has run out",
+    "com.dymo.paper-size-error": "the selected label size does not match the loaded roll",
+    "com.dymo.paper-size-undefine-error": "no label roll detected — check the roll and lid",
+    "com.dymo.head-overheat-error": "the print head is overheated — wait a moment",
+    "com.dymo.counterfeit-error": "the roll is not recognised as DYMO Authentic",
+    "com.dymo.read-error": "cannot read data from the printer — check the USB cable",
+    "com.dymo.general-error": "general print error — check the printer and power-cycle if needed",
     "media-empty-error": "the roll has run out",
     "media-jam": "a label is jammed",
     "cover-open": "the lid is open",
     "offline-report": "it is switched off or unplugged",
 }
+
+
+def printer_advice(reasons: str) -> str:
+    """Human advice for one or more comma-separated CUPS printer-state-reasons."""
+    parts = []
+    for reason in (reasons or "").split(","):
+        reason = reason.strip()
+        advice = PRINTER_ADVICE.get(reason)
+        if advice and advice not in parts:
+            parts.append(advice)
+    return "; ".join(parts) or "check it"
 # How often the printer is asked what it is doing. Four times a second: the
 # whole job is over in about two, so once a second lost half of it.
 POLL_SECONDS = 0.25
@@ -776,22 +796,27 @@ def watch_monitor(agent: "Agent") -> None:
             say(f"console watch: {exc}")
 
 
-def printer_snapshot(agent: "Agent") -> dict:
-    """One full look at the printers, the slow way, kept on the agent.
+def printer_snapshot(agent: "Agent", full: bool = True) -> dict:
+    """One look at the printers, kept on the agent.
 
     THIS IS THE ONLY PLACE THAT ASKS CUPS FOR THE PICTURE. `lpinfo -l -v`
-    walks every backend, including the network ones, and took 5.5 s on a
+    walks every backend, including the network and USB ones, and took 5.5 s on a
     laptop with nothing plugged in (2026-09-17). Until this existed the window
     tick, the status page, `/ready` and the watcher each ran it on their own,
     at once, on top of one another: `/ready` answered in 25 s, the status page
     in 31 s, and the window — whose tick ran it on Tk's main thread — hung for
     most of every cycle. On an 8 GB machine that was the whole bench.
 
+    When `full` is False and a previous plan is already cached, only
+    `list_printers()` runs (`lpstat`/`lpoptions` over CUPS IPC, ~20 ms) so an
+    already-configured bench is not probed over USB every 10 s by `cups-deviced`.
+
     The lock keeps two callers from launching two scans; the second waits and
     then takes its own, so a button press still reads the truth.
     """
     with agent.printers_lock:
-        plan = printer_plan()
+        prev = agent.printers
+        plan = printer_plan() if (full or not prev) else prev.get("plan", [])
         snap = {"plan": plan, "printers": list_printers(), "at": time.time()}
         agent.printers = snap
         agent.printers_ready.set()
@@ -810,22 +835,35 @@ def watch_printers(agent: "Agent") -> None:
     usually plugged in after the agent is already running. Every status view
     reads `agent.printers` and never asks CUPS itself; `agent.printers_wake`
     brings the next look forward.
+
+    Never probes USB (`lpinfo -l -v`) while a print job is running, or once
+    every discovered printer already has a ready queue: running `cups-deviced`
+    every 10 s opens the USB printer over and over and can collide with DYMO's
+    bidirectional status reads (`com.dymo.busy-error`).
     """
     while True:
         try:
-            made = False
-            for row in printer_snapshot(agent)["plan"]:
-                if row["state"] != "no_queue" or row["uri"] in TRIED_SETUP:
-                    continue
-                TRIED_SETUP.add(row["uri"])
-                out = setup_printer(row["uri"])
-                if out.get("error"):
-                    say(f"could not set {row['model']} up by itself: {out['error']}")
-                else:
-                    say(f"{row['model']} had no queue — made {out['queue']}")
-                    made = True
-            if made:
-                printer_snapshot(agent)
+            if not agent.printing:
+                prev = agent.printers
+                need_full = (
+                    not prev
+                    or not prev.get("printers")
+                    or not prev.get("plan")
+                    or any(r.get("state") != "ready" for r in prev["plan"])
+                )
+                made = False
+                for row in printer_snapshot(agent, full=need_full)["plan"]:
+                    if row["state"] != "no_queue" or row["uri"] in TRIED_SETUP:
+                        continue
+                    TRIED_SETUP.add(row["uri"])
+                    out = setup_printer(row["uri"])
+                    if out.get("error"):
+                        say(f"could not set {row['model']} up by itself: {out['error']}")
+                    else:
+                        say(f"{row['model']} had no queue — made {out['queue']}")
+                        made = True
+                if made:
+                    printer_snapshot(agent, full=True)
         except Exception as exc:  # noqa: BLE001 — a watcher must not die
             say(f"printer watch: {exc}")
         agent.printers_wake.wait(SETUP_EVERY_S)
@@ -930,7 +968,7 @@ def printer_facts(agent: "Agent") -> list:
     p = first[0]
     return [("Printer", "ok" if p["ok"] else "bad",
              f"{p['queue']} ready" if p["ok"] else
-             f"{p['queue']}: {p['reasons']} — " + PRINTER_ADVICE.get(p["reasons"], "check it"))]
+             f"{p['queue']}: {p['reasons']} — " + printer_advice(p["reasons"]))]
 
 
 def list_printers() -> list:
@@ -2045,6 +2083,7 @@ class Agent:
         path = self.job_dir / f"{''.join(c for c in value if c.isalnum() or c in '-_')[:64] or 'label'}-{int(time.time())}.pdf"
         started = time.time()
         cups_job = ""
+        done = False
         try:
             path.write_bytes(pdf)
             job.add("app", f"wrote {path.name} ({len(pdf)} B) for {queue}, roll {size}")
@@ -2074,7 +2113,7 @@ class Agent:
                         # A fault standing at the end: say so rather than claim
                         # a label came out.
                         raise MarkError(f"the printer reported {state['reasons']} — "
-                                        + PRINTER_ADVICE.get(state["reasons"], "check it"))
+                                        + printer_advice(state["reasons"]))
                     result["job_seconds"] = round(time.time() - started, 1)
                     result["status"] = "pass"
                     job.add("app", f"the label is out after {result['job_seconds']:.1f}s"
@@ -2085,13 +2124,13 @@ class Agent:
                 if not state["ok"] and state["reasons"] != complained:
                     complained = state["reasons"]
                     job.add("err", f"the printer reports {complained} — "
-                                   + PRINTER_ADVICE.get(complained, "check it"))
+                                   + printer_advice(complained))
             else:
                 raise MarkError(f"the printer did not finish within {timeout:.0f}s")
         except (MarkError, OSError) as exc:
             result["error"] = str(exc)
             job.add("err", str(exc))
-            if cups_job:
+            if cups_job and not done:
                 # Never leave it queued. See the docstring.
                 _lp(["cancel", cups_job])
                 job.add("app", f"cancelled {cups_job} so it cannot print later")
@@ -2099,7 +2138,7 @@ class Agent:
             result["error"] = f"{type(exc).__name__}: {exc}"
             job.add("err", result["error"])
             say(f"printing {value} failed: {result['error']}")
-            if cups_job:
+            if cups_job and not done:
                 _lp(["cancel", cups_job])
                 job.add("app", f"cancelled {cups_job} so it cannot print later")
         finally:
@@ -2110,6 +2149,9 @@ class Agent:
             job.done = True
             with self.lock:
                 self.printing = False
+            # Refresh the cached queue status immediately so a cleared CUPS
+            # alert (e.g. a retry after com.dymo.busy-error) shows up at once.
+            self.printers_wake.set()
 
 
 class Handler(BaseHTTPRequestHandler):

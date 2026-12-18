@@ -108,6 +108,14 @@ SERIAL_MIN, SERIAL_MAX = 8, 12
 # meantime fails there rather than waiting out a boot that already happened.
 SKIPPABLE_OPS = {"mark_laser", "print_label", "wait_boot"}
 
+# Steps that talk to the device over the open serial console. Only these fail
+# BECAUSE `device_lost` fired: a printer or laser error after the operator
+# unplugged a finished unit must not blame the serial port.
+SERIAL_OPS = {
+    "wait_boot", "command", "set_and_check", "backlog", "berry",
+    "expect", "poll_until", "download_files", "lte_sim_pin",
+}
+
 
 class Aborted(Exception):
     pass
@@ -645,7 +653,7 @@ class RunEngine:
                 except (StepFailed, Aborted) as e:
                     dur = int((asyncio.get_running_loop().time() - t0) * 1000)
                     msg = str(e) or ("aborted" if isinstance(e, Aborted) else "fail")
-                    lost = isinstance(e, StepFailed) and self.device_lost and "disconnected" not in msg
+                    lost = isinstance(e, StepFailed) and self._failure_from_lost_device(step, msg)
                     if lost:
                         # A wait that ended because the device left the bus says so.
                         msg = f"the device disconnected ({self.device_lost}) — {msg}"
@@ -675,6 +683,10 @@ class RunEngine:
             status, error = "fail", f"engine error: {e}"
         finally:
             await self._finalize(status, error)
+
+    def _failure_from_lost_device(self, step: dict, msg: str) -> bool:
+        """True when a step failed because the open serial console vanished."""
+        return bool(self.device_lost and step.get("op") in SERIAL_OPS and "disconnected" not in msg)
 
     def _step_start(self, db, idx: int, step: dict) -> int:
         row = M.ProgrammingStep(
@@ -957,7 +969,7 @@ class RunEngine:
         op = step.get("op")
         V = lambda v: protocol.subst(v, self.vars)  # noqa: E731
         timeout = float(step.get("timeout", 10))
-        if self.device_lost and step.get("optional") and op not in BROWSER_OPS:
+        if self.device_lost and step.get("optional") and op in SERIAL_OPS:
             # Silence is what an optional step expects, and a device that is
             # gone is silent: the V2 flow's last step restarts the device.
             self.log("app", f"{step.get('cmd') or op}: the device is gone, which this step allows")

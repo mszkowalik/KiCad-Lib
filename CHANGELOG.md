@@ -1,5 +1,27 @@
 # Changelog
 
+## 2026-12-18 (Bench agent & label printing: `com.dymo.busy-error` deadlock, USB probing, serial error scoping)
+
+- **Bench agent (`api/app/services/bench_agent/agent.py`):**
+  - `watch_printers()` no longer runs `lpinfo -l -v` / `lpinfo -m` (which spawns `cups-deviced` and
+    probes the DYMO USB interface) while `agent.printing` is active or once every discovered printer
+    already has a ready queue; routine ticks refresh queue status via lightweight `list_printers()`
+    CUPS IPC instead, and `_print()` wakes the watcher in `finally` so a cleared alert appears at
+    once.
+  - Added `printer_advice()` covering all DYMO LabelWriter 550 PPD `com.dymo.*` reasons (including
+    `com.dymo.busy-error`, `out-of-paper-error`, `head-overheat-error`, `counterfeit-error`,
+    `paper-size-error`, `paper-size-undefine-error`, `read-error`, `general-error`) and skipped
+    cancelling CUPS jobs that have already completed.
+- **Bench UI (`web/src/components/flasher/BenchStation.tsx`):**
+  - Unblocked explicit operator button clicks (main action button and **Print again**) when CUPS
+    has a latched `printer-state-reasons` alert on an idle queue — CUPS only clears DYMO alerts when
+    a new job runs, so disabling the buttons previously deadlocked the bench. Automatic mode still
+    pauses on any printer alert. Synced `PRINTER_ADVICE` with all DYMO PPD reasons.
+- **Flasher engine (`api/app/services/flasher/engine.py`):**
+  - Scoped `device_lost` failure annotation and optional-step bypass to `SERIAL_OPS` so a USB
+    serial disconnect during `print_label`, `mark_laser`, `operator_check`, or `broker_heard` no
+    longer prepends `the device disconnected (...)` to an unrelated printer or laser error.
+
 ## 2026-12-15 (Faktury: walidacja + Biała Lista MF, PDF FA(3), MCP 2.2.0, korekta paid_date)
 
 - **Walidacja faktur i Biała Lista MF (`services/invoice_validation.py`):** nowe endpointy

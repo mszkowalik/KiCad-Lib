@@ -163,17 +163,34 @@ function serialProblem(value: string, min: number, max: number): string {
  *  platform or on the step, never in a bundle). */
 const FALLBACK_ROLL = { size: "w72h154", label: "25 x 54 mm", note: "11352 return address" };
 
-/** What a CUPS state reason means in a sentence. The first one is the only one
- *  this printer raises, and it covers three different causes — measured on
- *  2026-09-17 by pulling the roll out mid-job. */
+/** What a CUPS state reason means in a sentence. Matched against the DYMO
+ *  LabelWriter 550 PPD's `cupsIPPReason` set (and generic IPP reasons). */
 const PRINTER_ADVICE: Record<string, string> = {
   "com.dymo.slot-status-error":
     "there is no roll in it, the lid is open, or the labels are not DYMO Authentic",
+  "com.dymo.busy-error":
+    "the printer did not answer over USB — power-cycle it if a retry does not clear it",
+  "com.dymo.out-of-paper-error": "the roll has run out",
+  "com.dymo.paper-size-error": "the selected label size does not match the loaded roll",
+  "com.dymo.paper-size-undefine-error": "no label roll detected — check the roll and lid",
+  "com.dymo.head-overheat-error": "the print head is overheated — wait a moment",
+  "com.dymo.counterfeit-error": "the roll is not recognised as DYMO Authentic",
+  "com.dymo.read-error": "cannot read data from the printer — check the USB cable",
+  "com.dymo.general-error": "general print error — check the printer and power-cycle if needed",
   "media-empty-error": "the roll has run out",
   "media-jam": "a label is jammed",
   "cover-open": "the lid is open",
   "offline-report": "it is switched off or unplugged",
 };
+
+function printerAdvice(reasons: string): string {
+  const parts: string[] = [];
+  for (const raw of (reasons || "").split(",")) {
+    const advice = PRINTER_ADVICE[raw.trim()];
+    if (advice && !parts.includes(advice)) parts.push(advice);
+  }
+  return parts.join("; ");
+}
 
 /** Advice for the failures an operator can act on, rather than a wall of text
  *  on every error.
@@ -947,7 +964,13 @@ export default function BenchStation(props: StationSlotProps) {
   // board unplugged, so the agent also reports whether the controller is on USB.
   const laserMissing = props.laser?.laserUsb?.present === false;
   const laserReady = Boolean(props.agentUp && props.laser?.responsive && !laserMissing);
-  const printerReady = Boolean(props.agentUp && chosenPrinter?.ok);
+  // CUPS latches `printer-state-reasons` (e.g. com.dymo.busy-error or
+  // slot-status-error) on an idle DYMO queue until another job runs. Keep
+  // `printerReady` strict so Automatic mode pauses on a fault, while explicit
+  // operator clicks only require a queue to exist (`hasPrinter`) so a retry can
+  // actually clear the latched alert.
+  const hasPrinter = Boolean(props.agentUp && chosenPrinter);
+  const printerReady = Boolean(hasPrinter && chosenPrinter?.ok);
   const hasOp = (op: MarkOp) => (markVersion?.steps ?? []).some((x) => (x as { op?: string }).op === op);
   const hasLabelStep = hasOp("print_label");
   /** What this press will do on the marking side: the selected actions the
@@ -995,8 +1018,8 @@ export default function BenchStation(props: StationSlotProps) {
             text: "check it",
             tone: "err",
             note: `${chosenPrinter.queue}: ${chosenPrinter.reasons}${
-              PRINTER_ADVICE[chosenPrinter.reasons] ? ` — ${PRINTER_ADVICE[chosenPrinter.reasons]}` : ""
-            }`,
+              printerAdvice(chosenPrinter.reasons) ? ` — ${printerAdvice(chosenPrinter.reasons)}` : ""
+            } (CUPS keeps the last fault until another label prints — fix the printer and press Print again to clear it.)`,
           };
 
   // The marking read, once per APPEARANCE of the device: asking it who it is
@@ -1055,8 +1078,10 @@ export default function BenchStation(props: StationSlotProps) {
   // Nothing starts until the device has said who it is (user decision
   // 2026-09-17): a press that cannot name the part is not worth the label.
   const identified = !marking || !firstMarks || Boolean(preread);
-  /** The machines this press needs, ready. */
+  /** The machines this press needs, ready (gates Automatic mode). */
   const machinesReady = (!wantsLaser || laserReady) && (!wantsLabel || printerReady);
+  /** Explicit operator clicks still allow retrying a printer with a latched CUPS alert. */
+  const machinesPressable = (!wantsLaser || laserReady) && (!wantsLabel || hasPrinter);
   /** Manual mode's own verification. The read path is checked in `preRead`. */
   const typedProblem = manual
     ? serialProblem(typed.trim().toUpperCase(),
@@ -1298,10 +1323,10 @@ export default function BenchStation(props: StationSlotProps) {
               disabled={
                 manual
                   ? busy || !!typedProblem || (wantsLaser && !markVersion)
-                  : !canRun || !identified || (firstMarks && !machinesReady)
+                  : !canRun || !identified || (firstMarks && !machinesPressable)
               }
               title={
-                firstMarks && !machinesReady
+                firstMarks && !machinesPressable
                   ? "A machine this press needs is not ready — see its status above"
                   : planLabel
               }
@@ -1323,7 +1348,7 @@ export default function BenchStation(props: StationSlotProps) {
                   type="button"
                   className="btn btn-sm"
                   onClick={() => void again("print_label")}
-                  disabled={manual ? busy || !!typedProblem : !canRun || !identified || !printerReady}
+                  disabled={manual ? busy || !!typedProblem : !canRun || !identified || !hasPrinter}
                   title="Print this device's label again, and engrave nothing"
                 >
                   Print again
